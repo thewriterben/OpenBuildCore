@@ -114,3 +114,31 @@ The cheap option was to model a made part as a `part_id` under some `mechanical/
 `size_mm` in a project file is a design *intent* declared by the author, not a measurement. Real dimensions come from an OpenDesignCore provenance record, which `machines.py can-print --from-sidecar` reads directly. The project figure is what you check *before* you have a design; the sidecar is what you check after. Keeping both is deliberate, and the project files say so.
 
 Three requirement kinds is the ceiling. A fourth — "salvage from something you own", say — would need its own ADR and a real case, not a guess that someone might want it.
+
+---
+
+## ADR-0007 — A project may declare a policy category, and absence is not neutral
+
+**Date:** 2026-08-22
+**Status:** accepted
+
+**Context.** Platform decision PD-5 makes legality gating two-tier: design-time refusal at the assistants, fabrication-time refusal at the nodes, both speaking one vocabulary. Project BINGO owns that vocabulary in `v3/specs/REFUSAL-CATEGORIES.md`, and its spec names design-time assistants explicitly as applying the same category ids.
+
+`machine.schema.json` already copies BINGO's node record field-for-field — `process`, `envelope_mm`, `materials`, `tier` — so that a machine on a bench and a machine offered to the network describe themselves the same way (ADR-0005). **The asymmetry nobody had noticed is that this repo borrowed the node side of that vocabulary and not the asset side.** A machine says what tier it is. A project — the thing that becomes an order — said nothing about what it is.
+
+Reported by ClawBot, which emits projects from mechanism records and found a declared category could only travel as prose in `description`. That is not a workaround, it is a silent data loss: a downstream tool sees a project with no declaration and, by BINGO's rules, that *is* a declaration.
+
+**Decision.** An optional `policy_categories: ["<id>", …]` on a project.
+
+- **Field name and shape match BINGO's asset-manifest form exactly.** Same reason ADR-0005 copied the machine record: a project that becomes an order should describe itself the way the network expects.
+- **Ids are stored verbatim and validated against no list here.** The taxonomy is BINGO's; its own spec says growth requires a spec revision rather than an enum edit, and a copy kept in this repo would drift out of date while looking authoritative — the registry-drift failure this platform exists to end, one layer up.
+- **No version field.** BINGO does not version at the asset: it freezes the category list's hash into the job at order time, so an id's meaning is pinned by the order rather than by the project. Adding a version here would invent a second mechanism for something already solved elsewhere.
+- **The validator checks coherence only, because that is all it can check without owning the taxonomy.** An unrecognised id passes. What fails: an empty list, a repeated category, and `none` declared alongside a real category — `none` means there is nothing to declare, so beside something it is two incompatible claims in one field, and left unchecked it would route as though the real category were absent.
+
+**Consequences.** **Absence is not neutral, and this is the part worth remembering.** BINGO reads a missing declaration as `none` **declared**, carrying the same fraud consequences as misdeclaring a licence. That is the opposite of the absent-means-unknown rule the rest of this platform runs on — and it is right on BINGO's side, because a declaration is a claim somebody makes while an absent measurement is one nobody took.
+
+The consequence for tooling here: a tool that routes an undeclared project onward is making that declaration on the author's behalf. The schema description says so. ClawBot's own position is to refuse to emit at all for an undeclared record; this repo does not adopt that rule, because a project is not automatically bound for a network — but anything in this repo that ever *does* route one should ask rather than assume.
+
+Not done, deliberately: no seed project declares a category. Every category in the taxonomy is a claim about intent, and inventing one for a bird feeder to demonstrate a field would be putting words in an author's mouth. The tests carry the fixtures instead.
+
+Still open upstream: `v3/specs/ASSET-GRAPH.md` does not carry `policy_categories` either — REFUSAL-CATEGORIES describes it as a "v0.2 proposal". This repo cites the spec that defines the field rather than waiting for it to be mirrored, and if ASSET-GRAPH settles on a different shape, this follows it.

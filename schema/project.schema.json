@@ -62,7 +62,12 @@
         "additionalProperties": false
       }
     },
-    "related_designs": { "type": "array", "items": { "type": "string" } }
+    "related_designs": { "type": "array", "items": { "type": "string" } },
+    "policy_categories": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Policy categories this project declares, under Project BINGO's shared taxonomy (platform decision PD-5; the ids and their default network stances live in BINGO's v3/specs/REFUSAL-CATEGORIES.md). Field name and shape match that spec's asset-manifest form deliberately - a project that becomes an order should describe itself the way the network expects, the same reason machine.schema.json copies BINGO's node vocabulary. Ids are stored VERBATIM and not validated against an enum here: the taxonomy is BINGO's, its own spec says growth requires a spec revision rather than an enum edit, and a copy kept here would drift. No version field accompanies them because BINGO does not version at the asset - it freezes the category list's hash into the job at order time, so an id's meaning is pinned by the order rather than by the project. ABSENT IS NOT NEUTRAL: BINGO reads a missing declaration as 'none' DECLARED, carrying the same fraud consequences as misdeclaring a licence. So a tool that routes an undeclared project onward is making that declaration on the author's behalf, and should ask rather than assume."
+    }
   },
   "additionalProperties": false
 }

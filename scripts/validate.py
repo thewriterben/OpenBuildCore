@@ -82,6 +82,8 @@ def check_project(path: Path, ids: set, capabilities: set) -> list:
     if not project["requires"]:
         bad("requires is empty; a project with no requirements is always buildable")
 
+    errors.extend(check_policy_categories(path, project))
+
     for index, requirement in enumerate(project["requires"]):
         where = f"requires[{index}]"
         has_part = "part_id" in requirement
@@ -108,6 +110,46 @@ def check_project(path: Path, ids: set, capabilities: set) -> list:
             if capability not in capabilities:
                 bad(f"{where}: capability '{capability}' is provided by no registry "
                     "part, so this project is unbuildable by construction")
+    return errors
+
+
+def check_policy_categories(path: Path, project: dict) -> list:
+    """PD-5 declarations, carried faithfully and checked only for coherence.
+
+    Ids are NOT validated against a list. The taxonomy is Project BINGO's, its
+    own spec says growth requires a spec revision rather than an enum edit, and
+    a copy kept here would drift out of date while looking authoritative -- the
+    registry-drift failure this whole project exists to end, one layer up.
+
+    What is checkable without owning the taxonomy is whether a declaration
+    contradicts itself, and one shape does: `none` means "nothing to declare",
+    so `none` beside a real category is two incompatible claims in one field.
+    Left unchecked it would route as though the real category were not there.
+    """
+    errors = []
+    if "policy_categories" not in project:
+        return errors
+
+    declared = project["policy_categories"]
+    if not isinstance(declared, list) or not declared:
+        return [f"{path.name}: policy_categories is present but declares nothing; "
+                "omit the field rather than declaring an empty list, because BINGO "
+                "reads absence as a 'none' declaration and an empty list as neither"]
+
+    for index, category in enumerate(declared):
+        if not isinstance(category, str) or not category.strip():
+            errors.append(f"{path.name}: policy_categories[{index}] is not a category id")
+
+    if len(set(declared)) != len(declared):
+        errors.append(f"{path.name}: policy_categories repeats a category")
+
+    if "none" in declared and len(declared) > 1:
+        others = sorted(c for c in declared if c != "none")
+        errors.append(
+            f"{path.name}: policy_categories declares 'none' alongside "
+            f"{', '.join(others)}. 'none' means there is nothing to declare, so this "
+            f"is two incompatible claims in one field")
+
     return errors
 
 

@@ -69,6 +69,40 @@ class ReferentialIntegrityTests(unittest.TestCase):
         errors = validate.check_project(path, IDS, CAPS)
         self.assertTrue(any("exactly one of" in e for e in errors), errors)
 
+    def test_a_project_with_no_policy_declaration_is_valid(self):
+        """Optional, and staying optional matters: most projects have nothing to
+        declare, and requiring the field would make it noise everywhere."""
+        path = write(self.dir, "thing.json", project())
+        self.assertEqual(validate.check_project(path, IDS, CAPS), [])
+
+    def test_a_declared_category_is_carried_without_being_judged(self):
+        """Ids are BINGO's. An unrecognised one is not an error here, because a
+        list kept in this repo would drift while looking authoritative."""
+        path = write(self.dir, "thing.json", project(
+            policy_categories=["regulated.medical", "some.category.invented.tomorrow"]))
+        self.assertEqual(validate.check_project(path, IDS, CAPS), [])
+
+    def test_none_alongside_a_real_category_is_rejected(self):
+        """The one incoherence checkable without owning the taxonomy: 'none'
+        means there is nothing to declare, so it cannot sit beside something."""
+        path = write(self.dir, "thing.json", project(
+            policy_categories=["none", "weapons.other"]))
+        errors = validate.check_project(path, IDS, CAPS)
+        self.assertTrue(any("incompatible claims" in e for e in errors), errors)
+
+    def test_an_empty_declaration_is_rejected_rather_than_read_as_none(self):
+        """BINGO reads a missing field as a 'none' declaration. An empty list is
+        neither that nor a declaration, so it is refused rather than guessed at."""
+        path = write(self.dir, "thing.json", project(policy_categories=[]))
+        errors = validate.check_project(path, IDS, CAPS)
+        self.assertTrue(any("declares nothing" in e for e in errors), errors)
+
+    def test_a_repeated_category_is_rejected(self):
+        path = write(self.dir, "thing.json", project(
+            policy_categories=["regulated.rf", "regulated.rf"]))
+        errors = validate.check_project(path, IDS, CAPS)
+        self.assertTrue(any("repeats a category" in e for e in errors), errors)
+
     def test_a_made_part_is_a_third_kind_and_is_accepted(self):
         path = write(self.dir, "thing.json", project(requires=[{
             "make": "bracket", "size_mm": {"x": 40, "y": 30, "z": 12},
