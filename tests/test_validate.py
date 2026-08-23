@@ -69,6 +69,40 @@ class ReferentialIntegrityTests(unittest.TestCase):
         errors = validate.check_project(path, IDS, CAPS)
         self.assertTrue(any("exactly one of" in e for e in errors), errors)
 
+    def test_a_project_with_no_policy_declaration_is_valid(self):
+        """Optional, and staying optional matters: most projects have nothing to
+        declare, and requiring the field would make it noise everywhere."""
+        path = write(self.dir, "thing.json", project())
+        self.assertEqual(validate.check_project(path, IDS, CAPS), [])
+
+    def test_a_declared_category_is_carried_without_being_judged(self):
+        """Ids are BINGO's. An unrecognised one is not an error here, because a
+        list kept in this repo would drift while looking authoritative."""
+        path = write(self.dir, "thing.json", project(
+            policy_categories=["regulated.medical", "some.category.invented.tomorrow"]))
+        self.assertEqual(validate.check_project(path, IDS, CAPS), [])
+
+    def test_none_alongside_a_real_category_is_rejected(self):
+        """The one incoherence checkable without owning the taxonomy: 'none'
+        means there is nothing to declare, so it cannot sit beside something."""
+        path = write(self.dir, "thing.json", project(
+            policy_categories=["none", "weapons.other"]))
+        errors = validate.check_project(path, IDS, CAPS)
+        self.assertTrue(any("incompatible claims" in e for e in errors), errors)
+
+    def test_an_empty_declaration_is_rejected_rather_than_read_as_none(self):
+        """BINGO reads a missing field as a 'none' declaration. An empty list is
+        neither that nor a declaration, so it is refused rather than guessed at."""
+        path = write(self.dir, "thing.json", project(policy_categories=[]))
+        errors = validate.check_project(path, IDS, CAPS)
+        self.assertTrue(any("declares nothing" in e for e in errors), errors)
+
+    def test_a_repeated_category_is_rejected(self):
+        path = write(self.dir, "thing.json", project(
+            policy_categories=["regulated.rf", "regulated.rf"]))
+        errors = validate.check_project(path, IDS, CAPS)
+        self.assertTrue(any("repeats a category" in e for e in errors), errors)
+
     def test_a_made_part_is_a_third_kind_and_is_accepted(self):
         path = write(self.dir, "thing.json", project(requires=[{
             "make": "bracket", "size_mm": {"x": 40, "y": 30, "z": 12},
@@ -201,6 +235,49 @@ class MachineValidationTests(unittest.TestCase):
     def test_duplicate_machine_id_is_rejected(self):
         errors = self.check(machine(), machine())
         self.assertTrue(any("duplicate machine_id" in e for e in errors), errors)
+
+    def test_an_uncalibrated_machine_is_valid(self):
+        """Absent means unknown, and unknown is not an error. Measuring an
+        uncalibrated machine is how you find out it is uncalibrated — refusing
+        to record one would block the diagnosis."""
+        self.assertEqual(self.check(machine(axis_calibration=None)), [])
+
+    def test_a_calibration_without_a_date_is_rejected(self):
+        """Calibration is perishable. Belts stretch, pulleys creep."""
+        errors = self.check(machine(axis_calibration={
+            "y": {"residual_pct": 0.03, "how_measured": "caliper"}}))
+        self.assertTrue(any("no verified_on" in e for e in errors), errors)
+
+    def test_a_calibration_without_a_residual_is_rejected(self):
+        """Claiming a calibration is claiming a measurement happened, and a
+        measurement has a result."""
+        errors = self.check(machine(axis_calibration={
+            "y": {"verified_on": "2026-08-17", "how_measured": "caliper"}}))
+        self.assertTrue(any("no residual_pct" in e for e in errors), errors)
+
+    def test_a_residual_without_a_method_is_rejected(self):
+        errors = self.check(machine(axis_calibration={
+            "y": {"verified_on": "2026-08-17", "residual_pct": 0.03}}))
+        self.assertTrue(any("no how_measured" in e for e in errors), errors)
+
+    def test_a_zero_residual_is_allowed_but_must_still_be_declared(self):
+        """Zero is suspicious rather than excellent, and the schema says so —
+        but refusing it outright would be the tool overruling a measurement."""
+        self.assertEqual(self.check(machine(axis_calibration={
+            "y": {"verified_on": "2026-08-17", "residual_pct": 0.0,
+                  "how_measured": "block + caliper 0.02 mm"}})), [])
+
+    def test_an_unknown_axis_is_rejected(self):
+        errors = self.check(machine(axis_calibration={
+            "w": {"verified_on": "2026-08-17", "residual_pct": 0.0,
+                  "how_measured": "caliper"}}))
+        self.assertTrue(any("unknown axis 'w'" in e for e in errors), errors)
+
+    def test_a_fully_declared_calibration_passes(self):
+        self.assertEqual(self.check(machine(axis_calibration={
+            "x": {"verified_on": "2026-08-17", "residual_pct": 0.04,
+                  "how_measured": "calibration-block/0.2, caliper 0.02 mm",
+                  "rotation_distance": 40.012}})), [])
 
     def test_missing_field_is_rejected(self):
         doc = machine()
