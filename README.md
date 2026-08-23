@@ -127,7 +127,20 @@ twice the clearance plus twice the wall while looking entirely plausible.
 
 ## Where it sits
 
-Fourth peer in the platform (OpenDesignCore ADR-0007):
+Fourth peer in the platform — decided by [ADR-0001](DECISIONS.md), under the
+engine-among-peers *shape* that [OpenDesignCore ADR-0007][adr7] set.
+
+This line used to cite ADR-0007 directly, and that was wrong: ADR-0007 enumerates the platform's
+peers as *electronics engine, Oh-Ben-Claw, AdvancedStudio, Project BINGO, Accelerapp*, and does
+not name this repo. The claim is sound — it is just this repo's own decision to make, and it made
+it. A citation pointing at a document that does not say the thing being cited is the precise
+failure this platform's discipline exists to prevent. Found while
+[ClawBot reported the identical defect in its own README][i15].
+
+[adr7]: https://github.com/thewriterben/OpenDesignCore/blob/main/DECISIONS.md
+[i15]: https://github.com/thewriterben/OpenDesignCore/issues/15
+
+The peers, whatever the count turns out to be:
 
 | | |
 |---|---|
@@ -135,8 +148,11 @@ Fourth peer in the platform (OpenDesignCore ADR-0007):
 | **OpenBuildCore** | what you *have*, and what you could make of it |
 | [OpenCircuitCore](https://github.com/thewriterben/OpenCircuitCore) | electronics design for the thing you decided to build |
 | [OpenDesignCore](https://github.com/thewriterben/OpenDesignCore) | the geometry, validated and provenance-carrying |
+| [ClawBot](https://github.com/thewriterben/ClawBot) | the thing that moves — links, joints, actuators, and what they can reach |
 
 Inventory is mutable user state and deliberately does not live in the registry (platform decision PD-2).
+
+ClawBot is listed because it exists and emits manifests against **this repo's schema**, not because the peer set has been decided to include it — that question is open, and it is not this repo's to settle.
 
 ## Not this
 
