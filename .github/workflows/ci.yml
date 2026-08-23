@@ -1,0 +1,78 @@
+name: ci
+
+# 79 tests, a validator whose whole job is catching what the advisor reports as
+# an ordinary gap, and nothing ran either of them on push.
+#
+# The validator is the part worth automating. ADR-0002's referential checks fail
+# *silently* in the advisor by design — a `part_id` no registry entry provides
+# and a `capability` no part provides both present as ordinary shortfalls, which
+# is exactly why they are caught here instead. A check that only runs when
+# somebody remembers to run it catches the case where somebody remembered.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+
+    steps:
+      # Named path, because this repo resolves the registry as a SIBLING:
+      # `advisor.DEFAULT_PARTS = ROOT.parent / "OpenPartsCore"`. A bare checkout
+      # would put this repo at the workspace root and send that path outside it.
+      - uses: actions/checkout@v7
+        with:
+          path: OpenBuildCore
+
+      # Inventory that cannot be resolved is refused rather than half-understood
+      # (README), and every `part_id` in a project must exist upstream. Without
+      # this checkout `validate.py` exits with "OpenPartsCore data not found",
+      # which is a correct failure but a confusing one — so the guard below says
+      # what it means before it happens.
+      - uses: actions/checkout@v7
+        with:
+          repository: thewriterben/OpenPartsCore
+          path: OpenPartsCore
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: The registry must be present, or the validator checks nothing real
+        working-directory: OpenBuildCore
+        run: |
+          set -euo pipefail
+          test -d ../OpenPartsCore/data || {
+            echo "OpenPartsCore is not checked out beside this repo. Every part_id"
+            echo "and capability check would have nothing to resolve against, and"
+            echo "referential integrity is the half of validation that matters."
+            exit 1
+          }
+
+      # No pip install anywhere in this job, deliberately. `scripts/` is stdlib
+      # and the tests are stdlib unittest, so CI takes the same zero
+      # dependencies the repo does. Only obc_mcp needs the SDK, and nothing here
+      # tests it.
+      - name: Tests
+        working-directory: OpenBuildCore
+        run: python -m unittest discover -s tests -v
+
+      - name: Validate projects, inventory and machines
+        working-directory: OpenBuildCore
+        run: python scripts/validate.py
+
+      # Smoke tests on the two commands the README opens with. They exercise the
+      # matcher against the shipped catalogue, so a change that makes every
+      # project unbuildable — or silently buildable — shows up as a diff in what
+      # these print, rather than as a green tick.
+      - name: The advisor answers
+        working-directory: OpenBuildCore
+        run: |
+          python scripts/advisor.py what-can-i-build
+          python scripts/advisor.py shopping-list
+          python scripts/machines.py list
