@@ -1,6 +1,9 @@
 # Changelog
 
 ## [Unreleased]
+### Fixed
+- obc_mcp's SDK pin was `mcp>=1.2`, which admits every 1.x release, while the server imports `MCPServer`, which no 1.x release has. The pin is now `mcp>=2.0,<3`. 2.0.0 is measured as the first release where the import works (1.30.0, the newest 1.x, fails it; 2.0.0 and 2.3.0 pass). The upper bound is there because the 1 to 2 major removed the entry point this server used, so a 3.x is checked before it is admitted. The old failure message told the user to run an install that changed nothing when a 1.x was already present; it now names the installed version and the range, and tells missing, too old, too new and in-range-but-broken apart. The range is stated once, in `requirements.txt`, and read from there by the message and by `tests/test_sdk_pin.py`, which fails if the lower bound drops below 2.0.0. The CI job still installs nothing.
+
 ### Added
 - Projects may declare `policy_categories` under Project BINGO's PD-5 taxonomy (ADR-0007). Field name and shape match BINGO's asset-manifest form, the same way machine.schema.json copies its node record - this repo had borrowed the node side of that vocabulary and not the asset side, so a machine could say what tier it is while a project, the thing that becomes an order, said nothing about what it is. Ids are stored verbatim and checked against no list here, because a copy of someone else's taxonomy drifts while looking authoritative. Absence is NOT neutral: BINGO reads a missing declaration as 'none' declared, so a tool routing an undeclared project onward is making that declaration for the author. Validator checks coherence only - an empty list, a repeat, or 'none' beside a real category. Reported by ClawBot, which could previously carry a declaration only as prose in `description`. 5 new tests (84 total).
 - Repo created as the platform's fourth peer (ADR-0001): inventory + ideation, separate from the cited parts registry per PD-2.
