@@ -36,4 +36,4 @@ OpenDesignCore ADR-0009 draws the line at the store boundary: effects confined t
 
 ## Note on the SDK
 
-Written against **MCP Python SDK 2.x**, where `MCPServer` replaced `FastMCP`. `mcp.server.fastmcp` no longer exists — AdvancedStudio's `studio-mcp` still imports it and does not start against 2.0.0. The package here is named `obc_mcp` rather than `mcp` so it cannot shadow the SDK.
+Written against **MCP Python SDK 2.x**, where `MCPServer` replaced `FastMCP`. `requirements.txt` pins `mcp>=2.0,<3`: 2.0.0 is the first release with `from mcp.server import MCPServer` (measured, and held by `tests/test_sdk_pin.py`), and a 3.x is checked before it is admitted. If the import fails, the server says which case it is: SDK missing, too old or too new for that range, or in range and broken for another reason. `mcp.server.fastmcp` no longer exists — AdvancedStudio's `studio-mcp` still imports it and does not start against 2.0.0. The package here is named `obc_mcp` rather than `mcp` so it cannot shadow the SDK.

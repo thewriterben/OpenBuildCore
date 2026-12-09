@@ -34,10 +34,14 @@ try:
     # SDK 2.x. `mcp.server.fastmcp` was the 1.x entry point and no longer
     # exists -- AdvancedStudio's studio-mcp still imports it and is broken
     # against 2.0 on this machine. Reported in the platform wiki.
+    # The range is stated once, in requirements.txt; tests/test_sdk_pin.py
+    # holds its lower bound to the first release that has MCPServer.
     from mcp.server import MCPServer
 except ImportError as exc:  # pragma: no cover
+    from obc_mcp import sdk_pin
+
     raise SystemExit(
-        "Missing or too-old dependency. Run: pip install -r obc_mcp/requirements.txt"
+        sdk_pin.import_failure_message(exc, sdk_pin.installed_version())
     ) from exc
 
 server = MCPServer("openbuildcore")
