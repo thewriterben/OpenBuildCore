@@ -29,8 +29,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import sys
+from datetime import date
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -61,18 +63,43 @@ def check_project(path: Path, ids: set, capabilities: set) -> list:
         errors.append(f"{path.name}: {message}")
 
     try:
-        project = json.loads(path.read_text(encoding="utf-8"))
+        project, duplicates, top_duplicates = _read_json(path)
+    except UnicodeDecodeError:
+        return [f"{path.name}: is not UTF-8 text"]
     except json.JSONDecodeError as exc:
         return [f"{path.name}: invalid JSON: {exc}"]
+    except RecursionError:
+        return [f"{path.name}: nests too deeply to read"]
+    except ValueError as exc:
+        return [f"{path.name}: cannot be read as JSON: {exc}"]
+    if not isinstance(project, dict):
+        return [f"{path.name}: the top level is {_json_type(project)}, not an object"]
 
+    # The version is a switch. Each version's files are checked by that
+    # version's rules, and a version this validator does not know is refused by
+    # name rather than checked by the nearest rules it has.
+    if "schema_version" in top_duplicates:
+        return [f"{path.name}: schema_version appears twice; a reader sees the first value "
+                "and the parser keeps the last, so the file names two versions"]
+    if "schema_version" in project:
+        version = project["schema_version"]
+        if type(version) is not int:
+            return [f"{path.name}: schema_version {_shown(version)} is {_json_type(version)}, "
+                    "not an integer; this validator knows versions 0 and 1"]
+        if version == 1:
+            return check_project_v1(path, project, duplicates, ids, capabilities)
+        if version != 0:
+            return [f"{path.name}: schema_version {_shown(version)} is not a version this "
+                    "validator knows (it knows 0 and 1); refusing rather than guessing "
+                    "which rules apply"]
+
+    # Version 0. These are version 0's rules, unchanged.
     for field in ("schema_version", "id", "name", "description", "requires"):
         if field not in project:
             bad(f"missing required field '{field}'")
     if errors:
         return errors
 
-    if project["schema_version"] != 0:
-        bad(f"schema_version {project['schema_version']} != 0")
     if not PROJECT_ID_RE.match(project["id"]):
         bad(f"bad id '{project['id']}'")
     if project["id"] != path.stem:
@@ -193,6 +220,1132 @@ def check_made_part(path: Path, where: str, requirement: dict) -> list:
         bad("min_feature_mm must be a number > 0 when present; absent means "
             "unchecked, which is not the same as zero")
     return errors
+
+
+# ---------------------------------------------------------------------------
+# Schema version 1: the studio's project manifest (ADR-0008)
+#
+# A version 1 manifest is the shared project file of the electronics design
+# studio (studio plan, section 7, C1). It is data: it holds no G-code, no
+# binary, no script and no link other than a hash-pinned source reference,
+# and it never holds a price. It is hostile until checked (T2):
+#
+# * a string that can reach a command line is a token checked against a
+#   pattern, and a shell metacharacter in one is refused, never quoted
+#   (SEC-12);
+# * a path that climbs out of the project folder is refused, never cleaned;
+# * every other string is display text, scanned for links, script tags,
+#   G-code, encoded runs and invisible characters.
+#
+# The rules are tables. schema/project.v1.schema.json is generated from the
+# same tables (`--write-v1-schema`) and a test holds the two together, so the
+# file other tools read cannot drift from what is enforced here. What a JSON
+# Schema cannot say (rules across fields, registry lookups, the content scan)
+# is listed in V1_RULES_BEYOND_SCHEMA and written into the schema's
+# description.
+# ---------------------------------------------------------------------------
+
+_SEGMENT = r"[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9_-])?"
+_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+_SEGMENT_RE = re.compile(_SEGMENT)
+_KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
+
+# Each pattern is matched whole; the schema file writes it between ^ and $.
+V1_PATTERNS = {
+    "id": r"[a-z0-9][a-z0-9-]{0,63}",
+    "part_id": r"(?:boards|electronic|mechanical|material)/[a-z0-9][a-z0-9._-]{0,63}",
+    "capability": r"[a-z0-9][a-z0-9_]{0,63}",
+    "name": r"[A-Za-z0-9](?:[A-Za-z0-9 ,.+_-]{0,78}[A-Za-z0-9.])?",
+    "ref": r"[A-Za-z][A-Za-z0-9_]{0,15}",
+    "endpoint": r"[A-Za-z][A-Za-z0-9_]{0,15}\.[A-Za-z0-9+][A-Za-z0-9_+-]{0,23}",
+    "net": r"[A-Za-z0-9+][A-Za-z0-9_+.-]{0,31}",
+    "secret_name": r"[A-Z][A-Z0-9_]{0,63}",
+    "library_name": r"[A-Za-z0-9](?:[A-Za-z0-9 ._-]{0,62}[A-Za-z0-9])?",
+    "version": r"[0-9]{1,6}(?:\.[0-9]{1,6}){1,3}",
+    "core": r"[a-z0-9][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,31}",
+    "part_number": r"[A-Za-z0-9][A-Za-z0-9._/-]{0,63}",
+    "param_key": r"[a-z][a-z0-9_]{0,31}",
+    "param_text": r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}",
+    "policy_category": r"[a-z][a-z0-9-]{0,30}(?:\.[a-z0-9][a-z0-9-]{0,30}){0,3}",
+    "sha256": r"[0-9a-f]{64}",
+    "date": r"[0-9]{4}-[0-9]{2}-[0-9]{2}",
+    "path": rf"{_SEGMENT}(?:/{_SEGMENT}){{0,7}}",
+    "source_url": rf"https://{_LABEL}(?:\.{_LABEL})+(?::[0-9]{{1,5}})?(?:/[A-Za-z0-9._+-]+)*",
+}
+V1_MAX_LENGTH = {"path": 255, "source_url": 300}
+V1_RE = {name: re.compile(pattern) for name, pattern in V1_PATTERNS.items()}
+
+V1_ENUMS = {
+    "rung": (1, 2, 3, 4),
+    "trust": ("catalogue", "user-defined", "imported"),
+    "difficulty": ("beginner", "intermediate", "advanced"),
+    "hint_kind": ("maker-part-number", "listing-name"),
+    "check_kind": ("presence", "orientation", "polarity", "seating", "reference", "reading"),
+    "pass_rule": ("user-confirms", "in-range"),
+    "quantity": ("voltage", "current", "resistance"),
+    "unit": ("V", "mA", "ohm"),
+    "hazard_kind": ("heat", "fumes", "sharp", "battery", "electrical", "mains",
+                    "moving-parts", "chemical"),
+    "hazard_level": ("low", "medium", "high"),
+    "safety_level": ("none", "low", "medium", "high"),
+    "supply": ("usb", "battery", "dc-adapter", "bench-supply", "mains"),
+    "framework": ("arduino",),
+    "flash_method": ("usb-serial",),
+    "firmware_test_kind": ("boot-banner", "bus-scan", "reading"),
+}
+UNIT_FOR_QUANTITY = {"voltage": "V", "current": "mA", "resistance": "ohm"}
+SAFETY_ORDER = {"none": 0, "low": 1, "medium": 2, "high": 3}
+# "The guided tiers contain no mains wiring at all" (studio plan, section 12).
+# The plan does not number the guided tiers, so the rule is read fail-closed:
+# both rungs that guide the user, 1 and 2, are guided (ADR-0008).
+GUIDED_RUNGS = (1, 2)
+
+V1_TEXT_LIMITS = {"text": 2000, "short_text": 200}
+V1_SCALARS = (*V1_TEXT_LIMITS, "count", "whole", "positive", "nonnegative", "number",
+              "boolean", "params", "version_one")
+
+# Each object field is (kind, nullable). Every field is written out in every
+# object, null where nullable allows, so "not stated" is visible and never a
+# silent default. A requirement is the exception (V1_OPTIONAL_KEYS): it keeps
+# the version 0 shape and holds only the keys that apply to it, none null.
+V1_OBJECTS = {
+    "manifest": {
+        "schema_version": ("version_one", False),
+        "id": ("id", False),
+        "name": ("name", False),
+        "description": ("text", False),
+        "rung": ("enum:rung", False),
+        "trust": ("enum:trust", False),
+        "difficulty": ("enum:difficulty", True),
+        "policy_categories": (("list", "policy_category"), True),
+        "requires": (("list", "requirement"), False),
+        "related_designs": (("list", "short_text"), True),
+        "provenance": ("provenance", True),
+        "bom": (("list", "bom_line"), True),
+        "printed_parts": (("list", "printed_part"), True),
+        "tools": (("list", "id"), True),
+        "skills": (("list", "id"), True),
+        "wiring": (("list", "wire"), True),
+        "steps": (("list", "step"), True),
+        "firmware": ("firmware", True),
+        "power": ("power", True),
+        "safety": ("safety", True),
+        "deploy": ("deploy", True),
+    },
+    "requirement": {
+        "part_id": ("part_id", False),
+        "capability": ("capability", False),
+        "make": ("id", False),
+        "size_mm": ("size_mm", False),
+        "material": ("id", False),
+        "min_feature_mm": ("positive", False),
+        "qty": ("count", False),
+        "note": ("text", False),
+    },
+    "size_mm": {"x": ("positive", False), "y": ("positive", False), "z": ("positive", False)},
+    "provenance": {
+        "source": ("source_ref", True),
+        "derived_from": (("list", "derived_from"), True),
+    },
+    "source_ref": {"url": ("source_url", False), "sha256": ("sha256", False)},
+    "derived_from": {"project": ("id", False), "sha256": ("sha256", False)},
+    "bom_line": {
+        "ref": ("ref", False),
+        "part_id": ("part_id", False),
+        "qty": ("count", False),
+        "role": ("id", True),
+        "alternates": (("list", "part_id"), True),
+        "distributor_hints": (("list", "distributor_hint"), True),
+        "optional": ("boolean", False),
+    },
+    "distributor_hint": {
+        "source": ("id", False),
+        "kind": ("enum:hint_kind", False),
+        "value": ("short_text", False),
+        "checked_on": ("date", False),
+        "region": ("id", True),
+        "lead_time_days": ("whole", True),
+    },
+    "printed_part": {
+        "ref": ("ref", False),
+        "model": ("id", True),
+        "params": ("params", True),
+        "file": ("printed_file", True),
+        "material": ("id", True),
+        "fit_critical": (("list", "id"), True),
+    },
+    "printed_file": {"path": ("path:printed", False), "sha256": ("sha256", False)},
+    "picture": {"path": ("path:picture", False), "sha256": ("sha256", False)},
+    "wire": {"net": ("net", False), "from": ("endpoint", False), "to": ("endpoint", False)},
+    "step": {
+        "n": ("count", False),
+        "text": ("text", False),
+        "parts": (("list", "ref"), True),
+        "tools": (("list", "id"), True),
+        "pictures": (("list", "picture"), True),
+        "check": ("check", False),
+        "hazards": (("list0", "hazard"), False),
+        "reading": ("reading", True),
+    },
+    "check": {
+        "kind": ("enum:check_kind", False),
+        "against": ("id", True),
+        "pass": ("enum:pass_rule", False),
+    },
+    "reading": {
+        "quantity": ("enum:quantity", False),
+        "unit": ("enum:unit", False),
+        "min": ("number", False),
+        "max": ("number", False),
+    },
+    "hazard": {"kind": ("enum:hazard_kind", False), "level": ("enum:hazard_level", False)},
+    "firmware": {
+        "source": ("source_ref", True),
+        "framework": ("enum:framework", False),
+        "board": ("ref", False),
+        "sketch": ("path:sketch", False),
+        "core": ("firmware_core", False),
+        "libraries": (("list", "library"), True),
+        "secrets": (("list", "secret_name"), True),
+        "flash_method": ("enum:flash_method", False),
+        "tests": (("list", "firmware_test"), True),
+    },
+    "firmware_core": {"name": ("core", False), "version": ("version", False)},
+    "library": {"name": ("library_name", False), "version": ("version", False)},
+    "firmware_test": {
+        "kind": ("enum:firmware_test_kind", False),
+        "expect": ("short_text", False),
+    },
+    "power": {
+        "supply": ("enum:supply", False),
+        "voltage_v": ("positive", False),
+        "current_ma": ("range", True),
+    },
+    "range": {"min": ("nonnegative", False), "max": ("nonnegative", False)},
+    "safety": {"level": ("enum:safety_level", False), "hazards": (("list0", "hazard"), False)},
+    "deploy": {
+        "mounting": ("text", True),
+        "soak_hours": ("count", True),
+        "reference_check": ("text", True),
+    },
+}
+V1_OPTIONAL_KEYS = {"requirement"}
+
+# A path names a file inside the project folder, of a type its use allows
+# (exact and lowercase). "" stands for a last segment with no extension: a
+# sketch is an Arduino sketch folder or its .ino file.
+V1_PATH_USES = {
+    "printed": (("stl", "3mf", "step", "stp"),
+                "a printed part's file ends in .stl, .3mf, .step or .stp"),
+    "picture": (("png", "jpg", "jpeg", "webp"),
+                "a picture ends in .png, .jpg, .jpeg or .webp"),
+    "sketch": (("", "ino"),
+               "a sketch is a sketch folder (no extension) or a .ino file"),
+}
+# Refused wherever they appear in a file name, in any case, so that
+# plate.gcode.3mf is caught as the G-code it is (C1).
+REFUSED_EXTENSIONS = {
+    "G-code": frozenset("gcode gco g gc nc ngc bgcode gx".split()),
+    "a script": frozenset((
+        "sh bash zsh ps1 psm1 psd1 bat cmd py pyw js mjs cjs jse vbs vbe wsf wsh hta "
+        "pl rb lua php applescript scpt command reg lnk url desktop").split()),
+    "an executable or a firmware image": frozenset((
+        "exe dll bin hex elf uf2 so dylib msi msix appx com scr jar apk deb rpm dmg "
+        "pkg app sys cpl ocx").split()),
+}
+WINDOWS_DEVICES = frozenset(
+    ["con", "prn", "aux", "nul"] + [f"{port}{n}" for port in ("com", "lpt") for n in range(10)])
+# What sh, cmd.exe or PowerShell gives a meaning to. Arguments are passed to a
+# program as a list, never through a shell; these are refused anyway, so that
+# a slip in that rule is not an injection (SEC-12).
+SHELL_METACHARACTERS = frozenset(";&|`$<>(){}[]*?!\\\"'#~%^\n\r\t")
+PRICE_KEY_RE = re.compile(r"(?:unit_)?(?:price|cost)s?(?:_[a-z]+)?|currency|msrp")
+FLASH_KEYS = frozenset((
+    "port upload_port serial_port fqbn build_property build_properties additional_urls "
+    "board_manager_url board_manager_urls upload_command flash_command command cmd "
+    "args arguments").split())
+MAINS_NET_RE = re.compile(
+    r"(?i).*mains.*|line|neutral|live|hot|ac[_-]?(?:l|n|line|live|neutral|hot|in)"
+    r"|(?:[1-9][0-9]{2}[_-]?)?v[_-]?ac")
+
+# The content scan. Every quantifier is bounded, so a hostile string costs
+# time in proportion to its length and no more.
+CONTROL_RE = re.compile(
+    r"[\x00-\x09\x0b-\x1f\x7f-\x9f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e"
+    r"\u2060-\u2069\ufe00-\ufe0f\ufeff\ufff9-\ufffb\ufffe\uffff\ud800-\udfff"
+    r"\U000e0000-\U000e007f\U000e0100-\U000e01ef]")
+LINK_RE = re.compile(
+    r"(?i)(?:\b[a-z][a-z0-9+.-]{0,31}://|\bwww\.|\b(?:javascript|vbscript|mailto):"
+    r"|\bdata:[a-z]{1,31}/|\bfile:/)")
+SCRIPT_TAG_RE = re.compile(r"(?i)<\s{0,31}script\b")
+GCODE_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:[Gg]0{0,4}[0-9]{1,2}(?:\.[0-9])?[ \t]{1,8}[XYZEFxyzef]-?[0-9.]"
+    r"|[Mm]1(?:04|09|40|90)[ \t]{1,8}[SRsr]-?[0-9])")
+BLOB_RE = re.compile(r"[A-Za-z0-9+/=]{120,}")
+V1_URL_FIELDS = frozenset({"provenance.source.url", "firmware.source.url"})
+V1_MAX_DEPTH = 32
+
+V1_RULES_BEYOND_SCHEMA = (
+    "The id is the file name without .json.",
+    "A project whose trust is not catalogue carries a person's refusal-category "
+    "declaration: the categories that apply, or [\"none\"] when none does; \"none\" "
+    "stands alone, nothing repeats, and the ids are checked for shape only (ADR-0007).",
+    "Each requirement has exactly one of part_id, capability and make; size_mm, "
+    "material and min_feature_mm belong to make, which needs size_mm and material; "
+    "part ids and capabilities resolve in the parts registry.",
+    "Refs are unique across bom and printed_parts. Bom part ids and alternates "
+    "resolve; an alternate is not its own line's part and does not repeat; a "
+    "maker-part-number hint's value matches the part_number pattern.",
+    "A printed part has exactly one of model and file, and params only with a model.",
+    "A wire's ends are pins of bom parts and differ; no wire repeats; a pin is on one net.",
+    "Steps are numbered from 1 in order; their parts are refs and their tools are in "
+    "tools; a reading check has a reading and passes in-range, and any other check "
+    "passes user-confirms with no reading; a reading's unit fits its quantity and its "
+    "min is not above its max.",
+    "safety.level is at least the highest hazard level anywhere in the manifest, and a "
+    "manifest with steps has a safety block; current_ma.min is not above its max.",
+    "firmware.board is a bom ref whose part is a board (boards/); library names "
+    "(ignoring case) and secret names do not repeat.",
+    "Rungs 1 and 2, the guided tiers, have no mains: no mains supply, no mains hazard "
+    "and no mains-named net. At rungs 3 and 4, mains is declared as a mains hazard in "
+    "safety.hazards.",
+    "A string that can reach a command line holds no shell metacharacter and does not "
+    "start with '-'.",
+    "A path is relative, does not climb out with '..', uses '/', and has no empty or "
+    "'.' segment, no Windows device name, and no G-code, script or executable "
+    "extension anywhere in it.",
+    "A source URL has no user information, query, fragment or percent-encoding, names "
+    "its host rather than a number, and has no '.' or '..' segment and no G-code, "
+    "script or executable extension.",
+    "No string holds a link (other than the two source URLs), a script tag, G-code, a "
+    "long encoded run, or an invisible or control character; no object repeats a key; "
+    "nothing nests more than 32 levels deep.",
+    "Whole numbers are written without a fraction, a boolean is never a number, and a "
+    "date is a day on the calendar.",
+    "Text fields are display text and never reach a command line.",
+)
+
+
+def _read_json(path: Path) -> tuple:
+    """Parse a file, noting every key that appears twice in one object.
+
+    `json` keeps the last of two equal keys without a word, while a person
+    reading the file sees the first, so such a file says two things. Keys
+    doubled in the top-level object come back apart, because the version
+    switch needs them before it knows which version's rules apply.
+    """
+    doubled_per_object = []
+
+    def pairs_hook(pairs):
+        found, doubled = set(), set()
+        for key, _ in pairs:
+            (doubled if key in found else found).add(key)
+        doubled_per_object.append(doubled)
+        return dict(pairs)
+
+    document = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=pairs_hook)
+    duplicates = sorted({key for doubled in doubled_per_object for key in doubled})
+    # The parser finishes the top-level object last.
+    top = doubled_per_object[-1] if isinstance(document, dict) else set()
+    return document, duplicates, top
+
+
+def _json_type(value) -> str:
+    """The JSON type of a parsed value, as a message names it."""
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "a boolean"
+    if isinstance(value, (int, float)):
+        return "a number"
+    if isinstance(value, str):
+        return "a string"
+    return "an array" if isinstance(value, list) else "an object"
+
+
+def _shown(value) -> str:
+    """A value as a message quotes it: JSON, ASCII only, at most 60 characters.
+
+    ASCII, so a message cannot carry the invisible or reordering characters
+    it reports; short, so a hostile file cannot flood the output through its
+    own error messages.
+    """
+    if isinstance(value, (list, dict)):
+        return _json_type(value)
+    text = json.dumps(value, ensure_ascii=True)
+    return text if len(text) <= 60 else text[:57] + "..."
+
+
+def _join(where: str, key) -> str:
+    """Where `key` is inside `where`, in the form messages use."""
+    if isinstance(key, str) and _KEY_RE.fullmatch(key):
+        return f"{where}.{key}" if where else key
+    return f"{where}[{_shown(key)}]"
+
+
+def _repeats(items) -> list:
+    """The strings that occur more than once in `items`, sorted."""
+    seen, doubled = set(), set()
+    for item in items:
+        if isinstance(item, str):
+            (doubled if item in seen else seen).add(item)
+    return sorted(doubled)
+
+
+def _listed(values) -> str:
+    return ", ".join(_shown(value) for value in values)
+
+
+def _finite_number(value) -> bool:
+    """A finite JSON number. A boolean is not a number here, though Python says it is."""
+    return type(value) is int or (type(value) is float and math.isfinite(value))
+
+
+def _as_list(value) -> list:
+    return value if isinstance(value, list) else []
+
+
+def _as_dict(value) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _metacharacter_problem(value: str):
+    found = sorted({character for character in value if character in SHELL_METACHARACTERS})
+    if not found:
+        return None
+    return (f"{_shown(value)} contains the shell metacharacter(s) {json.dumps(''.join(found))}; "
+            "this field can reach a command line, so it is refused rather than quoted (SEC-12)")
+
+
+def _refused_extension(name: str):
+    """(extension, what it marks) for the first refused extension in a file name, else None."""
+    for part in name.lower().split(".")[1:]:
+        for marks, extensions in REFUSED_EXTENSIONS.items():
+            if part in extensions:
+                return part, marks
+    return None
+
+
+class _ManifestV1:
+    """One version 1 manifest: its structure, then rules across fields, then a content scan.
+
+    Type errors are reported once, by the structure walk; the later passes
+    skip a value of the wrong type rather than report it again or crash on it.
+    """
+
+    def __init__(self, path: Path, ids: set, capabilities: set):
+        self.path = path
+        self.ids = ids
+        self.capabilities = capabilities
+        self.errors = []
+
+    def bad(self, where: str, message: str) -> None:
+        self.errors.append(f"{self.path.name}: {where or '(manifest)'}: {message}")
+
+    # -- structure ------------------------------------------------------------
+
+    def value(self, where: str, value, kind) -> None:
+        if isinstance(kind, tuple):
+            self.array(where, value, kind[1])
+        elif kind in V1_OBJECTS:
+            self.obj(where, value, kind)
+        elif kind.startswith("enum:"):
+            self.enum(where, value, kind[len("enum:"):])
+        elif kind.startswith("path:"):
+            self.path_in_project(where, value, kind[len("path:"):])
+        elif kind in V1_SCALARS:
+            self.scalar(where, value, kind)
+        else:
+            self.token(where, value, kind)
+
+    def obj(self, where: str, value, name: str) -> None:
+        if not isinstance(value, dict):
+            self.bad(where, f"is {_json_type(value)}, not an object")
+            return
+        fields = V1_OBJECTS[name]
+        for key in value:
+            if key not in fields:
+                self.unknown_field(where, key)
+        for key, (kind, nullable) in fields.items():
+            if key not in value:
+                if name not in V1_OPTIONAL_KEYS:
+                    self.bad(where, f"missing field {_shown(key)}; version 1 writes every "
+                             "field out, null where the field allows it")
+                continue
+            at, item = _join(where, key), value[key]
+            if item is None:
+                if not nullable:
+                    self.bad(at, "must not be null")
+            elif item == [] and isinstance(kind, tuple) and kind[0] == "list":
+                self.bad(at, "is an empty array; " + (
+                    "write null when there is nothing to list" if nullable
+                    else "it needs at least one entry"))
+            else:
+                self.value(at, item, kind)
+
+    def unknown_field(self, where: str, key: str) -> None:
+        plain = key.lower().replace("-", "_")
+        if PRICE_KEY_RE.fullmatch(plain):
+            reason = "a manifest never stores a price (C1)"
+        elif plain in FLASH_KEYS:
+            reason = ("the flash command takes its port from the connected device and its "
+                      "board from the registry, never from the manifest (SEC-12)")
+        else:
+            reason = "version 1 objects are closed, so a new field needs a new schema version"
+        self.bad(where, f"unknown field {_shown(key)}; {reason}")
+
+    def array(self, where: str, value, item_kind) -> None:
+        if not isinstance(value, list):
+            self.bad(where, f"is {_json_type(value)}, not an array")
+            return
+        for index, item in enumerate(value):
+            if item is None:
+                self.bad(f"{where}[{index}]", "must not be null")
+            else:
+                self.value(f"{where}[{index}]", item, item_kind)
+
+    def enum(self, where: str, value, name: str) -> None:
+        allowed = V1_ENUMS[name]
+        # Compared with the type, because in Python True == 1 and 1.0 == 1.
+        if not any(type(value) is type(option) and value == option for option in allowed):
+            self.bad(where, f"{_shown(value)} is not one of {_listed(allowed)}")
+
+    def scalar(self, where: str, value, kind: str) -> None:
+        if kind in V1_TEXT_LIMITS:
+            limit = V1_TEXT_LIMITS[kind]
+            if not isinstance(value, str):
+                self.bad(where, f"is {_json_type(value)}, not a string")
+            elif not value.strip():
+                self.bad(where, "is blank; say something, or write null where the field allows it")
+            elif len(value) > limit:
+                self.bad(where, f"is {len(value)} characters long; the limit is {limit}")
+        elif kind == "boolean":
+            if type(value) is not bool:
+                self.bad(where, f"is {_json_type(value)}, not true or false")
+        elif kind == "params":
+            self.params(where, value)
+        elif kind == "version_one":
+            if not (type(value) is int and value == 1):
+                self.bad(where, f"is {_shown(value)}, not 1")
+        else:
+            self.number(where, value, kind)
+
+    def number(self, where: str, value, kind: str) -> None:
+        if type(value) not in (int, float):
+            self.bad(where, f"is {_json_type(value)}, not a number")
+        elif not _finite_number(value):
+            self.bad(where, f"is {_shown(value)}, not a finite number")
+        elif kind in ("count", "whole") and type(value) is not int:
+            self.bad(where, f"is {_shown(value)}; write a whole number, without a fraction")
+        elif kind == "count" and value < 1:
+            self.bad(where, f"is {_shown(value)}; it must be 1 or more")
+        elif kind in ("whole", "nonnegative") and value < 0:
+            self.bad(where, f"is {_shown(value)}; it must be 0 or more")
+        elif kind == "positive" and value <= 0:
+            self.bad(where, f"is {_shown(value)}; it must be greater than 0")
+
+    def params(self, where: str, value) -> None:
+        """A generated model's parameters: short token keys; true, false, numbers or tokens."""
+        if not isinstance(value, dict):
+            self.bad(where, f"is {_json_type(value)}, not an object")
+            return
+        if len(value) > 32:
+            self.bad(where, f"has {len(value)} entries; the limit is 32")
+        for key, item in value.items():
+            self.token(where, key, "param_key")
+            at = _join(where, key)
+            if type(item) is bool:
+                continue
+            if type(item) in (int, float):
+                if not _finite_number(item):
+                    self.bad(at, f"is {_shown(item)}, not a finite number")
+            elif isinstance(item, str):
+                self.token(at, item, "param_text")
+            else:
+                self.bad(at, f"is {_json_type(item)}; a parameter is true or false, a "
+                         "number, or a short token")
+
+    def token(self, where: str, value, name: str) -> bool:
+        """A string that can reach a command line: refused unless it fits its pattern."""
+        if not isinstance(value, str):
+            self.bad(where, f"is {_json_type(value)}, not a string")
+            return False
+        if name == "source_url" and not self.source_url(where, value):
+            return False
+        problem = _metacharacter_problem(value)
+        if problem is None and value.startswith("-"):
+            problem = f"{_shown(value)} starts with '-', which a command line reads as an option"
+        if problem is None and not V1_RE[name].fullmatch(value):
+            problem = f"{_shown(value)} does not match the {name} pattern ^{V1_PATTERNS[name]}$"
+        if problem is None and name == "date":
+            try:
+                date.fromisoformat(value)
+            except ValueError:
+                problem = f"{_shown(value)} is not a date on the calendar"
+        if problem is not None:
+            self.bad(where, problem)
+        return problem is None
+
+    def source_url(self, where: str, value: str) -> bool:
+        """The one link a manifest may hold: https, one file, pinned by its sha256."""
+        rest = value[len("https://"):]
+        host, _, file_path = rest.partition("/")
+        host_name, _, port = host.partition(":")
+        segments = file_path.split("/") if file_path else []
+        refused = _refused_extension(segments[-1]) if segments else None
+        if len(value) > V1_MAX_LENGTH["source_url"]:
+            reason = f"is longer than {V1_MAX_LENGTH['source_url']} characters"
+        elif value[:7].lower() == "http://":
+            reason = "is plain http; a source reference is fetched over https only"
+        elif value[:8].lower() != "https://":
+            reason = ("is not an https link; a source reference is the https address of "
+                      "one file, pinned by its sha256")
+        elif "@" in rest:
+            reason = ("carries user information ('@'); a source reference names a host "
+                      "and a file, never a login")
+        elif "?" in rest or "#" in rest:
+            reason = ("has a query or a fragment; a hash-pinned reference names one file, "
+                      "with nothing appended")
+        elif "%" in rest:
+            reason = ("is percent-encoded; write the characters out, so the address is "
+                      "checked as it will be read")
+        # A host whose last label is a number is an IPv4 address to a URL
+        # parser (0x7f.1 is 127.0.0.1), whatever its other labels say.
+        elif host_name.startswith("[") or re.fullmatch(
+                "[0-9]+|0[xX][0-9A-Fa-f]*", host_name.rsplit(".", 1)[-1]):
+            reason = "names its host by number; a source reference names its host"
+        elif port and not (re.fullmatch("[0-9]{1,5}", port) and 1 <= int(port) <= 65535):
+            reason = "has a port outside 1 to 65535"
+        elif any(segment in (".", "..") for segment in segments):
+            reason = "has a '.' or '..' segment; a source reference names its file directly"
+        elif refused:
+            reason = (f"has the extension .{refused[0]}, which marks {refused[1]}; a manifest "
+                      "holds no G-code, no binary and no script, and links to none (C1)")
+        else:
+            return True
+        self.bad(where, f"{_shown(value)} {reason}")
+        return False
+
+    def path_in_project(self, where: str, value, use: str) -> None:
+        """A relative path inside the project folder, to a file type its use allows.
+
+        One error per path, at the first rule it breaks. A path that climbs out
+        is refused, never cleaned (T2): cleaning guesses what was meant, and a
+        guess is what an attacker writes for.
+        """
+        if not isinstance(value, str):
+            self.bad(where, f"is {_json_type(value)}, not a string")
+            return
+        segments = value.split("/")
+        allowed, rule = V1_PATH_USES[use]
+        last = segments[-1]
+        extension = last.rsplit(".", 1)[1] if "." in last else ""
+        if not value:
+            reason = "is empty"
+        elif value[0] in "/\\~" or re.match(r"[A-Za-z]:", value):
+            reason = "is absolute; a manifest path is relative to the project folder"
+        elif "\\" in value:
+            reason = "uses a backslash; manifest paths use '/' on every system"
+        elif ".." in segments:
+            reason = ("climbs out of the project folder with '..'; a path that climbs out "
+                      "is refused, not cleaned (T2)")
+        elif any(segment in ("", ".") for segment in segments):
+            reason = "has an empty or '.' segment; write one name between each '/'"
+        else:
+            reason = None
+        if reason is not None:
+            self.bad(where, f"{_shown(value)} {reason}")
+            return
+        problem = _metacharacter_problem(value)
+        if problem is not None:
+            self.bad(where, problem)
+            return
+        dashed = next((s for s in segments if s.startswith("-")), None)
+        odd = next((s for s in segments if not _SEGMENT_RE.fullmatch(s)), None)
+        device = next((s for s in segments if s.split(".")[0].lower() in WINDOWS_DEVICES), None)
+        refused = next((found for found in map(_refused_extension, segments) if found), None)
+        if dashed is not None:
+            reason = (f"has the segment {_shown(dashed)}, which starts with '-', which a "
+                      "command line reads as an option")
+        elif odd is not None:
+            reason = (f"has the segment {_shown(odd)}, which does not match the path "
+                      f"segment pattern ^{_SEGMENT}$")
+        elif device is not None:
+            reason = (f"has the segment {_shown(device)}, a Windows device name; a file by "
+                      "that name cannot be written on Windows, and opening it opens the device")
+        elif len(value) > V1_MAX_LENGTH["path"] or len(segments) > 8:
+            reason = f"is longer than {V1_MAX_LENGTH['path']} characters or 8 segments"
+        elif refused:
+            reason = (f"has the extension .{refused[0]}, which marks {refused[1]}; a manifest "
+                      "holds no G-code, no binary and no script (C1)")
+        elif extension not in allowed:
+            reason = f"is not allowed here: {rule}"
+        else:
+            return
+        self.bad(where, f"{_shown(value)} {reason}")
+
+    # -- rules across fields ----------------------------------------------------
+
+    def cross_checks(self, m: dict) -> None:
+        if isinstance(m.get("id"), str) and m["id"] != self.path.stem:
+            self.bad("id", f"{_shown(m['id'])} does not match the file name "
+                     f"{_shown(self.path.stem)}; the id is the file name without .json")
+        self.declaration_rules(m)
+        self.requirement_rules(m)
+        bom_parts, printed = self.part_rules(m)
+        self.wiring_rules(m, bom_parts, printed)
+        self.step_rules(m, set(bom_parts) | printed)
+        self.safety_rules(m)
+        self.firmware_rules(m, bom_parts)
+        self.mains_rules(m)
+
+    def declaration_rules(self, m: dict) -> None:
+        """A person declares the refusal categories of every project not from the catalogue.
+
+        Null, like a missing field, means nobody said, so for a user-defined or
+        imported project it is not taken as "none" (PD-5; studio plan, section
+        15.1, house rule 12). Ids are checked for shape only (ADR-0007).
+        """
+        trust, declared = m.get("trust"), m.get("policy_categories")
+        if declared is None and trust != "catalogue":
+            if trust == "user-defined":
+                who = "a user-defined project"
+            elif trust == "imported":
+                who = "an imported project"
+            else:
+                who = "a project not marked catalogue"
+            self.bad("policy_categories", f"{who} needs a person's refusal-category "
+                     "declaration: list the categories that apply, or [\"none\"] when none "
+                     "does. Null, like a missing field, means nobody said, and the refusal "
+                     "taxonomy applies to every user-defined and imported project (studio "
+                     "plan, section 15.1, house rule 12)")
+        if isinstance(declared, list):
+            repeated = _repeats(declared)
+            if repeated:
+                self.bad("policy_categories", f"repeats {_listed(repeated)}")
+            others = sorted({c for c in declared if isinstance(c, str) and c != "none"})
+            if "none" in declared and others:
+                self.bad("policy_categories", f"declares \"none\" alongside {_listed(others)}. "
+                         "\"none\" means there is nothing to declare, so this is two "
+                         "incompatible claims in one field")
+
+    def requirement_rules(self, m: dict) -> None:
+        for index, requirement in enumerate(_as_list(m.get("requires"))):
+            if not isinstance(requirement, dict):
+                continue
+            where = f"requires[{index}]"
+            kinds = [key for key in ("part_id", "capability", "make") if key in requirement]
+            if len(kinds) != 1:
+                self.bad(where, "needs exactly one of part_id, capability or make")
+                continue
+            made_only = [key for key in ("size_mm", "material", "min_feature_mm")
+                         if key in requirement]
+            if kinds[0] == "make":
+                if "size_mm" not in requirement:
+                    self.bad(where, "a made part needs size_mm {x, y, z} in mm; without it "
+                             "there is nothing to compare against a build volume")
+                if "material" not in requirement:
+                    self.bad(where, "a made part needs a material: without one it cannot be "
+                             "checked against a machine, and defaulting one would invent a "
+                             "design decision")
+            elif made_only:
+                self.bad(where, f"has {', '.join(made_only)}, which only a made part (make) has")
+            elif kinds[0] == "part_id":
+                self.known_part(f"{where}.part_id", requirement["part_id"])
+            else:
+                capability = requirement["capability"]
+                if (isinstance(capability, str) and V1_RE["capability"].fullmatch(capability)
+                        and capability not in self.capabilities):
+                    self.bad(f"{where}.capability", f"{_shown(capability)} is provided by no "
+                             "registry part, so this project is unbuildable by construction")
+
+    def known_part(self, where: str, part) -> None:
+        if isinstance(part, str) and V1_RE["part_id"].fullmatch(part) and part not in self.ids:
+            self.bad(where, f"{_shown(part)} is not in the registry: this reads as a permanent "
+                     "gap and sends someone shopping for a part that does not exist under "
+                     "that name")
+
+    def part_rules(self, m: dict) -> tuple:
+        """Refs, bom lines and printed parts. Returns {bom ref: part_id} and the printed refs."""
+        bom_parts, printed, owner = {}, set(), {}
+        for section in ("bom", "printed_parts"):
+            for index, item in enumerate(_as_list(m.get(section))):
+                ref = _as_dict(item).get("ref")
+                if not (isinstance(ref, str) and V1_RE["ref"].fullmatch(ref)):
+                    continue
+                if ref in owner:
+                    self.bad(f"{section}[{index}].ref", f"{_shown(ref)} is already the ref of "
+                             f"{owner[ref]}; a ref names one thing")
+                    continue
+                owner[ref] = f"{section}[{index}]"
+                if section == "bom":
+                    bom_parts[ref] = item.get("part_id")
+                else:
+                    printed.add(ref)
+
+        for index, line in enumerate(_as_list(m.get("bom"))):
+            if not isinstance(line, dict):
+                continue
+            where = f"bom[{index}]"
+            part = line.get("part_id")
+            self.known_part(f"{where}.part_id", part)
+            seen = set()
+            for alt_index, alternate in enumerate(_as_list(line.get("alternates"))):
+                if not isinstance(alternate, str):
+                    continue
+                at = f"{where}.alternates[{alt_index}]"
+                if alternate == part:
+                    self.bad(at, f"{_shown(alternate)} is the line's own part; an alternate is "
+                             "a different part that does the same job")
+                elif alternate in seen:
+                    self.bad(at, f"{_shown(alternate)} is already an alternate on this line")
+                else:
+                    self.known_part(at, alternate)
+                seen.add(alternate)
+            for hint_index, hint in enumerate(_as_list(line.get("distributor_hints"))):
+                hint = _as_dict(hint)
+                # A maker's part number is a search term a tool may pass on; a
+                # listing name is display text only.
+                if hint.get("kind") == "maker-part-number" and isinstance(hint.get("value"), str):
+                    self.token(f"{where}.distributor_hints[{hint_index}].value", hint["value"],
+                               "part_number")
+
+        for index, item in enumerate(_as_list(m.get("printed_parts"))):
+            if not isinstance(item, dict):
+                continue
+            where = f"printed_parts[{index}]"
+            has_model, has_file = item.get("model") is not None, item.get("file") is not None
+            if has_model == has_file:
+                self.bad(where, "needs exactly one of model (generated from params) and file "
+                         "(a hash-pinned printable file)")
+            if item.get("params") is not None and not has_model:
+                self.bad(f"{where}.params", "parameters belong to a generated model; a file "
+                         "is printed as it is")
+            repeated = _repeats(_as_list(item.get("fit_critical")))
+            if repeated:
+                self.bad(f"{where}.fit_critical", f"repeats {_listed(repeated)}")
+
+        for field in ("tools", "skills"):
+            repeated = _repeats(_as_list(m.get(field)))
+            if repeated:
+                self.bad(field, f"repeats {_listed(repeated)}")
+        return bom_parts, printed
+
+    def wiring_rules(self, m: dict, bom_parts: dict, printed: set) -> None:
+        """Wires run between pins of bom parts, and a pin belongs to one net."""
+        net_of, wires = {}, set()
+        for index, wire in enumerate(_as_list(m.get("wiring"))):
+            if not isinstance(wire, dict):
+                continue
+            where = f"wiring[{index}]"
+            ends = []
+            for side in ("from", "to"):
+                end = wire.get(side)
+                if not (isinstance(end, str) and V1_RE["endpoint"].fullmatch(end)):
+                    continue
+                ref = end.split(".", 1)[0]
+                if ref in printed:
+                    self.bad(f"{where}.{side}", f"{_shown(end)} names {ref}, a printed part, "
+                             "which has no pins")
+                elif ref not in bom_parts:
+                    self.bad(f"{where}.{side}", f"{_shown(end)} names no bom line; a wire runs "
+                             "between pins of parts in the bom")
+                ends.append(end)
+            net = wire.get("net")
+            if len(ends) != 2 or not (isinstance(net, str) and V1_RE["net"].fullmatch(net)):
+                continue
+            if ends[0] == ends[1]:
+                self.bad(where, f"runs from {ends[0]} to itself")
+                continue
+            key = (net, frozenset(ends))
+            if key in wires:
+                self.bad(where, f"repeats the wire from {ends[0]} to {ends[1]} on net {net}")
+                continue
+            wires.add(key)
+            for end in ends:
+                other = net_of.setdefault(end, net)
+                if other != net:
+                    self.bad(where, f"puts {end} on net {net}, but it is already on net "
+                             f"{other}; a pin belongs to one net, so this wiring is a short")
+
+    def step_rules(self, m: dict, refs: set) -> None:
+        tools = {tool for tool in _as_list(m.get("tools")) if isinstance(tool, str)}
+        for index, step in enumerate(_as_list(m.get("steps"))):
+            if not isinstance(step, dict):
+                continue
+            where = f"steps[{index}]"
+            number = step.get("n")
+            if type(number) is int and number != index + 1:
+                self.bad(f"{where}.n", f"is {number}, but this is step {index + 1}; steps are "
+                         "numbered from 1, in order")
+            for part_index, ref in enumerate(_as_list(step.get("parts"))):
+                if isinstance(ref, str) and V1_RE["ref"].fullmatch(ref) and ref not in refs:
+                    self.bad(f"{where}.parts[{part_index}]", f"{_shown(ref)} names no bom line "
+                             "or printed part")
+            for tool_index, tool in enumerate(_as_list(step.get("tools"))):
+                if isinstance(tool, str) and V1_RE["id"].fullmatch(tool) and tool not in tools:
+                    self.bad(f"{where}.tools[{tool_index}]", f"{_shown(tool)} is not in the "
+                             "project's tools; a step uses tools the project lists")
+            repeated = _repeats(_as_dict(h).get("kind") for h in _as_list(step.get("hazards")))
+            if repeated:
+                self.bad(f"{where}.hazards", f"names {_listed(repeated)} more than once; give "
+                         "each kind once, at its highest level")
+            self.reading_rules(where, _as_dict(step.get("check")), step.get("reading"))
+
+    def reading_rules(self, where: str, check: dict, reading) -> None:
+        """A reading check carries the reading that passes it, and no other check has one."""
+        kind, rule = check.get("kind"), check.get("pass")
+        if kind == "reading":
+            if reading is None:
+                self.bad(f"{where}.reading", "a reading check needs its reading: the quantity, "
+                         "the unit and the range that passes")
+            if rule == "user-confirms":
+                self.bad(f"{where}.check.pass", "a reading check passes when the reading is in "
+                         "range (in-range)")
+        elif isinstance(kind, str) and kind in V1_ENUMS["check_kind"]:
+            if rule == "in-range":
+                self.bad(f"{where}.check.pass", f"a {kind} check passes when the user confirms "
+                         "it (user-confirms); only a reading has a range")
+            if reading is not None:
+                self.bad(f"{where}.reading", f"a {kind} check takes no reading; write null")
+        if isinstance(reading, dict):
+            quantity, unit = reading.get("quantity"), reading.get("unit")
+            expected = UNIT_FOR_QUANTITY.get(quantity) if isinstance(quantity, str) else None
+            if expected and isinstance(unit, str) and unit in V1_ENUMS["unit"] and unit != expected:
+                self.bad(f"{where}.reading.unit", f"{_shown(unit)} is not the unit for "
+                         f"{quantity}, which is read in {expected}")
+            low, high = reading.get("min"), reading.get("max")
+            if _finite_number(low) and _finite_number(high) and low > high:
+                self.bad(f"{where}.reading", f"min {low} is above max {high}")
+
+    @staticmethod
+    def hazard_lists(m: dict) -> list:
+        """Every hazard list in a manifest, with where it is."""
+        lists = [("safety.hazards", _as_list(_as_dict(m.get("safety")).get("hazards")))]
+        for index, step in enumerate(_as_list(m.get("steps"))):
+            lists.append((f"steps[{index}].hazards", _as_list(_as_dict(step).get("hazards"))))
+        return lists
+
+    def safety_rules(self, m: dict) -> None:
+        """The project's safety level is at least its highest hazard, wherever that is."""
+        highest, at = 0, None
+        for where, hazards in self.hazard_lists(m):
+            for hazard_index, hazard in enumerate(hazards):
+                level = _as_dict(hazard).get("level")
+                if isinstance(level, str) and SAFETY_ORDER.get(level, 0) > highest:
+                    highest, at = SAFETY_ORDER[level], f"{where}[{hazard_index}]"
+        safety = m.get("safety")
+        if isinstance(safety, dict):
+            level = safety.get("level")
+            if isinstance(level, str) and level in SAFETY_ORDER and SAFETY_ORDER[level] < highest:
+                name = next(key for key, rank in SAFETY_ORDER.items() if rank == highest)
+                self.bad("safety.level", f"is {_shown(level)}, below the {name} hazard at {at}; "
+                         "a project's level is at least its highest hazard")
+        elif safety is None and _as_list(m.get("steps")):
+            self.bad("safety", "is null, but the project has steps; a project with steps "
+                     "declares its safety: a level, and its hazards ([] when there are none)")
+        power = _as_dict(_as_dict(m.get("power")).get("current_ma"))
+        low, high = power.get("min"), power.get("max")
+        if _finite_number(low) and _finite_number(high) and low > high:
+            self.bad("power.current_ma", f"min {low} is above max {high}")
+
+    def firmware_rules(self, m: dict, bom_parts: dict) -> None:
+        firmware = m.get("firmware")
+        if not isinstance(firmware, dict):
+            return
+        board = firmware.get("board")
+        if isinstance(board, str) and V1_RE["ref"].fullmatch(board):
+            part = bom_parts.get(board)
+            if board not in bom_parts:
+                self.bad("firmware.board", f"{_shown(board)} names no bom line; the firmware "
+                         "runs on a board in the bom")
+            elif not (isinstance(part, str) and part.startswith("boards/")):
+                self.bad("firmware.board", f"{_shown(board)} is {_shown(part)}, which is not a "
+                         "board (a boards/ part)")
+        names = (_as_dict(library).get("name") for library in _as_list(firmware.get("libraries")))
+        repeated = _repeats(name.lower() for name in names if isinstance(name, str))
+        if repeated:
+            self.bad("firmware.libraries", f"names {_listed(repeated)} more than once (ignoring "
+                     "case); a sketch builds against one version of each library")
+        repeated = _repeats(_as_list(firmware.get("secrets")))
+        if repeated:
+            self.bad("firmware.secrets", f"repeats {_listed(repeated)}")
+
+    def mains_rules(self, m: dict) -> None:
+        """No mains in the guided tiers; at rungs 3 and 4, mains is declared.
+
+        The signals are what the manifest declares (the supply, mains hazards)
+        and what its nets are called. A rung that cannot be read is held to the
+        guided rule.
+        """
+        signals = []
+        if _as_dict(m.get("power")).get("supply") == "mains":
+            signals.append("power.supply is \"mains\"")
+        for where, hazards in self.hazard_lists(m):
+            for hazard_index, hazard in enumerate(hazards):
+                if _as_dict(hazard).get("kind") == "mains":
+                    signals.append(f"{where}[{hazard_index}] is a mains hazard")
+        for index, wire in enumerate(_as_list(m.get("wiring"))):
+            net = _as_dict(wire).get("net")
+            if isinstance(net, str) and MAINS_NET_RE.fullmatch(net):
+                signals.append(f"wiring[{index}] is on net {_shown(net)}")
+        if not signals:
+            return
+        listed = "; ".join(signals[:5])
+        if len(signals) > 5:
+            listed += f"; and {len(signals) - 5} more"
+        rung = m.get("rung")
+        if not (type(rung) is int and rung in V1_ENUMS["rung"] and rung not in GUIDED_RUNGS):
+            if type(rung) is int and rung in GUIDED_RUNGS:
+                tier = f"this is a rung {rung} project"
+            else:
+                tier = (f"this project's rung {_shown(rung)} cannot be read, so it is held to "
+                        "the guided rule")
+            self.bad("safety", "the guided tiers contain no mains wiring at all (studio plan, "
+                     f"section 12); {tier}, and it has mains: {listed}")
+        elif not any(_as_dict(hazard).get("kind") == "mains"
+                     for hazard in _as_list(_as_dict(m.get("safety")).get("hazards"))):
+            self.bad("safety.hazards", f"the project works with mains ({listed}) and declares "
+                     "no mains hazard here; at rungs 3 and 4 mains is allowed, and declared")
+
+    # -- the content scan -------------------------------------------------------
+
+    def scan(self, document) -> None:
+        """Every string, wherever it is: no link, script, G-code, blob or invisible character.
+
+        Iterative and depth-capped, so a hostile file cannot make the check
+        itself run out of stack or build ever-longer location strings.
+        """
+        stack = [("", document, 0)]
+        while stack:
+            where, value, depth = stack.pop()
+            if depth > V1_MAX_DEPTH:
+                self.bad(where, f"nests more than {V1_MAX_DEPTH} levels deep; a manifest is a "
+                         "few levels deep, and the check stops here")
+                return
+            if isinstance(value, dict):
+                stack.extend((_join(where, key), item, depth + 1)
+                             for key, item in reversed(value.items()))
+            elif isinstance(value, list):
+                stack.extend((f"{where}[{index}]", value[index], depth + 1)
+                             for index in range(len(value) - 1, -1, -1))
+            elif isinstance(value, str):
+                self.scan_text(where, value)
+
+    def scan_text(self, where: str, text: str) -> None:
+        # No field allows a longer string, so one is already refused; scanning
+        # it would only let a hostile file spend the check's time.
+        if len(text) > V1_TEXT_LIMITS["text"]:
+            return
+        found = CONTROL_RE.search(text)
+        if found:
+            self.bad(where, f"contains the invisible or control character "
+                     f"U+{ord(found.group()):04X}; a manifest is read by people and by the "
+                     "assistant, and a character neither can see can hide or reorder what "
+                     "they read (T2)")
+        if where not in V1_URL_FIELDS and LINK_RE.search(text):
+            self.bad(where, "holds a link; a manifest holds no link other than a hash-pinned "
+                     "source reference (C1)")
+        if SCRIPT_TAG_RE.search(text):
+            self.bad(where, "holds a script tag; a manifest holds no script (C1)")
+        if GCODE_RE.search(text):
+            self.bad(where, "holds G-code; a manifest holds no G-code (C1)")
+        if BLOB_RE.search(text):
+            self.bad(where, "holds a long encoded run; a manifest holds no binary (C1)")
+
+
+def check_project_v1(path: Path, project: dict, duplicates: list, ids: set,
+                     capabilities: set) -> list:
+    """Check a version 1 manifest: structure, rules across fields, then the content scan."""
+    manifest = _ManifestV1(path, ids, capabilities)
+    for key in duplicates:
+        manifest.bad("(document)", f"the key {_shown(key)} appears twice in one object; a "
+                     "reader sees the first value and the parser keeps the last, so the file "
+                     "says two things")
+    manifest.obj("", project, "manifest")
+    manifest.cross_checks(project)
+    manifest.scan(project)
+    return manifest.errors
+
+
+def _extension_pattern(use: str) -> str:
+    """The schema's pattern for the file types a path use allows."""
+    allowed = V1_PATH_USES[use][0]
+    alternatives = ["(?:^|/)[^./]+$"] if "" in allowed else []
+    alternatives.append(r"\.(?:" + "|".join(e for e in allowed if e) + ")$")
+    return "|".join(alternatives)
+
+
+def schema_v1_document() -> dict:
+    """The JSON Schema for version 1, generated from the tables this script enforces."""
+    defs = {}
+
+    def put(name: str, schema: dict) -> None:
+        if name in defs:
+            raise ValueError(f"two version 1 definitions are named {name}")
+        defs[name] = schema
+
+    def of(kind) -> dict:
+        if isinstance(kind, tuple):
+            schema = {"type": "array", "items": of(kind[1])}
+            if kind[0] == "list":
+                schema["minItems"] = 1
+            return schema
+        if kind.startswith("path:"):
+            return {"allOf": [{"$ref": "#/$defs/path"},
+                              {"pattern": _extension_pattern(kind[len("path:"):])}]}
+        return {"$ref": f"#/$defs/{kind.split(':', 1)[-1]}"}
+
+    for name, fields in V1_OBJECTS.items():
+        properties = {
+            key: {"anyOf": [of(kind), {"type": "null"}]} if nullable else of(kind)
+            for key, (kind, nullable) in fields.items()
+        }
+        schema = {"type": "object", "properties": properties, "additionalProperties": False}
+        if name not in V1_OPTIONAL_KEYS:
+            schema["required"] = list(fields)
+        put(name, schema)
+    for name, pattern in V1_PATTERNS.items():
+        schema = {"type": "string", "pattern": f"^{pattern}$"}
+        if name in V1_MAX_LENGTH:
+            schema["maxLength"] = V1_MAX_LENGTH[name]
+        put(name, schema)
+    for name, values in V1_ENUMS.items():
+        put(name, {"enum": list(values)})
+    for name, limit in V1_TEXT_LIMITS.items():
+        put(name, {"type": "string", "minLength": 1, "maxLength": limit, "pattern": r"\S"})
+    put("count", {"type": "integer", "minimum": 1})
+    put("whole", {"type": "integer", "minimum": 0})
+    put("positive", {"type": "number", "exclusiveMinimum": 0})
+    put("nonnegative", {"type": "number", "minimum": 0})
+    put("number", {"type": "number"})
+    put("boolean", {"type": "boolean"})
+    put("params", {
+        "type": "object",
+        "maxProperties": 32,
+        "propertyNames": {"$ref": "#/$defs/param_key"},
+        "additionalProperties": {"anyOf": [{"type": "boolean"}, {"type": "number"},
+                                           {"$ref": "#/$defs/param_text"}]},
+    })
+    put("version_one", {"const": 1})
+    return {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "openbuildcore/project.v1.schema.json",
+        "title": "OpenBuildCore project manifest, schema version 1",
+        "$comment": ("Generated from the tables in scripts/validate.py by "
+                     "`python scripts/validate.py --write-v1-schema`. Edit the tables, not "
+                     "this file (ADR-0008)."),
+        "description": ("A project manifest, version 1 (ADR-0008). This schema is the shape. "
+                        "scripts/validate.py enforces it, and these rules beyond it: "
+                        + " ".join(V1_RULES_BEYOND_SCHEMA)),
+        "$ref": "#/$defs/manifest",
+        "$defs": defs,
+    }
+
+
+def schema_v1_text() -> str:
+    """The version 1 schema file's exact text."""
+    return json.dumps(schema_v1_document(), indent=2, ensure_ascii=False) + "\n"
 
 
 def check_axis_calibration(path: Path, where: str, machine: dict) -> list:
@@ -326,7 +1479,16 @@ def main() -> int:
     parser.add_argument("--parts", type=Path, default=ROOT.parent / "OpenPartsCore")
     parser.add_argument("--inventory", type=Path, default=ROOT / "example" / "inventory.json")
     parser.add_argument("--machines", type=Path, default=ROOT / "example" / "machines.json")
+    parser.add_argument("--write-v1-schema", action="store_true",
+                        help="write schema/project.v1.schema.json from the version 1 tables "
+                             "and exit")
     args = parser.parse_args()
+
+    if args.write_v1_schema:
+        target = ROOT / "schema" / "project.v1.schema.json"
+        target.write_text(schema_v1_text(), encoding="utf-8", newline="\n")
+        print(f"wrote {target.relative_to(ROOT).as_posix()}")
+        return 0
 
     ids, capabilities = load_registry(args.parts)
     failures = []

@@ -1,0 +1,1238 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "openbuildcore/project.v1.schema.json",
+  "title": "OpenBuildCore project manifest, schema version 1",
+  "$comment": "Generated from the tables in scripts/validate.py by `python scripts/validate.py --write-v1-schema`. Edit the tables, not this file (ADR-0008).",
+  "description": "A project manifest, version 1 (ADR-0008). This schema is the shape. scripts/validate.py enforces it, and these rules beyond it: The id is the file name without .json. A project whose trust is not catalogue carries a person's refusal-category declaration: the categories that apply, or [\"none\"] when none does; \"none\" stands alone, nothing repeats, and the ids are checked for shape only (ADR-0007). Each requirement has exactly one of part_id, capability and make; size_mm, material and min_feature_mm belong to make, which needs size_mm and material; part ids and capabilities resolve in the parts registry. Refs are unique across bom and printed_parts. Bom part ids and alternates resolve; an alternate is not its own line's part and does not repeat; a maker-part-number hint's value matches the part_number pattern. A printed part has exactly one of model and file, and params only with a model. A wire's ends are pins of bom parts and differ; no wire repeats; a pin is on one net. Steps are numbered from 1 in order; their parts are refs and their tools are in tools; a reading check has a reading and passes in-range, and any other check passes user-confirms with no reading; a reading's unit fits its quantity and its min is not above its max. safety.level is at least the highest hazard level anywhere in the manifest, and a manifest with steps has a safety block; current_ma.min is not above its max. firmware.board is a bom ref whose part is a board (boards/); library names (ignoring case) and secret names do not repeat. Rungs 1 and 2, the guided tiers, have no mains: no mains supply, no mains hazard and no mains-named net. At rungs 3 and 4, mains is declared as a mains hazard in safety.hazards. A string that can reach a command line holds no shell metacharacter and does not start with '-'. A path is relative, does not climb out with '..', uses '/', and has no empty or '.' segment, no Windows device name, and no G-code, script or executable extension anywhere in it. A source URL has no user information, query, fragment or percent-encoding, names its host rather than a number, and has no '.' or '..' segment and no G-code, script or executable extension. No string holds a link (other than the two source URLs), a script tag, G-code, a long encoded run, or an invisible or control character; no object repeats a key; nothing nests more than 32 levels deep. Whole numbers are written without a fraction, a boolean is never a number, and a date is a day on the calendar. Text fields are display text and never reach a command line.",
+  "$ref": "#/$defs/manifest",
+  "$defs": {
+    "manifest": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/version_one"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "name": {
+          "$ref": "#/$defs/name"
+        },
+        "description": {
+          "$ref": "#/$defs/text"
+        },
+        "rung": {
+          "$ref": "#/$defs/rung"
+        },
+        "trust": {
+          "$ref": "#/$defs/trust"
+        },
+        "difficulty": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/difficulty"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "policy_categories": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/policy_category"
+              },
+              "minItems": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "requires": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/requirement"
+          },
+          "minItems": 1
+        },
+        "related_designs": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/short_text"
+              },
+              "minItems": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "provenance": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/provenance"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "bom": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/bom_line"
+              },
+              "minItems": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "printed_parts": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/printed_part"
+              },
+              "minItems": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tools": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/id"
+              },
+              "minItems": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "skills": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/id"
+              },
+              "minItems": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "wiring": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/wire"
+              },
+              "minItems": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "steps": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/step"
+              },
+              "minItems": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "firmware": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/firmware"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "power": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/power"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "safety": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/safety"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "deploy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/deploy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "id",
+        "name",
+        "description",
+        "rung",
+        "trust",
+        "difficulty",
+        "policy_categories",
+        "requires",
+        "related_designs",
+        "provenance",
+        "bom",
+        "printed_parts",
+        "tools",
+        "skills",
+        "wiring",
+        "steps",
+        "firmware",
+        "power",
+        "safety",
+        "deploy"
+      ]
+    },
+    "requirement": {
+      "type": "object",
+      "properties": {
+        "part_id": {
+          "$ref": "#/$defs/part_id"
+        },
+        "capability": {
+          "$ref": "#/$defs/capability"
+        },
+        "make": {
+          "$ref": "#/$defs/id"
+        },
+        "size_mm": {
+          "$ref": "#/$defs/size_mm"
+        },
+        "material": {
+          "$ref": "#/$defs/id"
+        },
+        "min_feature_mm": {
+          "$ref": "#/$defs/positive"
+        },
+        "qty": {
+          "$ref": "#/$defs/count"
+        },
+        "note": {
+          "$ref": "#/$defs/text"
+        }
+      },
+      "additionalProperties": false
+    },
+    "size_mm": {
+      "type": "object",
+      "properties": {
+        "x": {
+          "$ref": "#/$defs/positive"
+        },
+        "y": {
+          "$ref": "#/$defs/positive"
+        },
+        "z": {
+          "$ref": "#/$defs/positive"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "x",
+        "y",
+        "z"
+      ]
+    },
+    "provenance": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/source_ref"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "derived_from": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/derived_from"
+              },
+              "minItems": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "derived_from"
+      ]
+    },
+    "source_ref": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "$ref": "#/$defs/source_url"
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "url",
+        "sha256"
+      ]
+    },
+    "derived_from": {
+      "type": "object",
+      "properties": {
+        "project": {
+          "$ref": "#/$defs/id"
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "project",
+        "sha256"
+      ]
+    },
+    "bom_line": {
+      "type": "object",
+      "properties": {
+        "ref": {
+          "$ref": "#/$defs/ref"
+        },
+        "part_id": {
+          "$ref": "#/$defs/part_id"
+        },
+        "qty": {
+          "$ref": "#/$defs/count"
+        },
+        "role": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "alternates": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/part_id"
+              },
+              "minItems": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "distributor_hints": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/distributor_hint"
+              },
+              "minItems": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "optional": {
+          "$ref": "#/$defs/boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "ref",
+        "part_id",
+        "qty",
+        "role",
+        "alternates",
+        "distributor_hints",
+        "optional"
+      ]
+    },
+    "distributor_hint": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/id"
+        },
+        "kind": {
+          "$ref": "#/$defs/hint_kind"
+        },
+        "value": {
+          "$ref": "#/$defs/short_text"
+        },
+        "checked_on": {
+          "$ref": "#/$defs/date"
+        },
+        "region": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lead_time_days": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/whole"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "kind",
+        "value",
+        "checked_on",
+        "region",
+        "lead_time_days"
+      ]
+    },
+    "printed_part": {
+      "type": "object",
+      "properties": {
+        "ref": {
+          "$ref": "#/$defs/ref"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "params": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/params"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "file": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/printed_file"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "material": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fit_critical": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/id"
+              },
+              "minItems": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "ref",
+        "model",
+        "params",
+        "file",
+        "material",
+        "fit_critical"
+      ]
+    },
+    "printed_file": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/path"
+            },
+            {
+              "pattern": "\\.(?:stl|3mf|step|stp)$"
+            }
+          ]
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "sha256"
+      ]
+    },
+    "picture": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/path"
+            },
+            {
+              "pattern": "\\.(?:png|jpg|jpeg|webp)$"
+            }
+          ]
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "sha256"
+      ]
+    },
+    "wire": {
+      "type": "object",
+      "properties": {
+        "net": {
+          "$ref": "#/$defs/net"
+        },
+        "from": {
+          "$ref": "#/$defs/endpoint"
+        },
+        "to": {
+          "$ref": "#/$defs/endpoint"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "net",
+        "from",
+        "to"
+      ]
+    },
+    "step": {
+      "type": "object",
+      "properties": {
+        "n": {
+          "$ref": "#/$defs/count"
+        },
+        "text": {
+          "$ref": "#/$defs/text"
+        },
+        "parts": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ref"
+              },
+              "minItems": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tools": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/id"
+              },
+              "minItems": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pictures": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/picture"
+              },
+              "minItems": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "check": {
+          "$ref": "#/$defs/check"
+        },
+        "hazards": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/hazard"
+          }
+        },
+        "reading": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/reading"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "n",
+        "text",
+        "parts",
+        "tools",
+        "pictures",
+        "check",
+        "hazards",
+        "reading"
+      ]
+    },
+    "check": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/check_kind"
+        },
+        "against": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pass": {
+          "$ref": "#/$defs/pass_rule"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "against",
+        "pass"
+      ]
+    },
+    "reading": {
+      "type": "object",
+      "properties": {
+        "quantity": {
+          "$ref": "#/$defs/quantity"
+        },
+        "unit": {
+          "$ref": "#/$defs/unit"
+        },
+        "min": {
+          "$ref": "#/$defs/number"
+        },
+        "max": {
+          "$ref": "#/$defs/number"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "quantity",
+        "unit",
+        "min",
+        "max"
+      ]
+    },
+    "hazard": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/hazard_kind"
+        },
+        "level": {
+          "$ref": "#/$defs/hazard_level"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "level"
+      ]
+    },
+    "firmware": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/source_ref"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "framework": {
+          "$ref": "#/$defs/framework"
+        },
+        "board": {
+          "$ref": "#/$defs/ref"
+        },
+        "sketch": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/path"
+            },
+            {
+              "pattern": "(?:^|/)[^./]+$|\\.(?:ino)$"
+            }
+          ]
+        },
+        "core": {
+          "$ref": "#/$defs/firmware_core"
+        },
+        "libraries": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/library"
+              },
+              "minItems": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "secrets": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/secret_name"
+              },
+              "minItems": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "flash_method": {
+          "$ref": "#/$defs/flash_method"
+        },
+        "tests": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/firmware_test"
+              },
+              "minItems": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "framework",
+        "board",
+        "sketch",
+        "core",
+        "libraries",
+        "secrets",
+        "flash_method",
+        "tests"
+      ]
+    },
+    "firmware_core": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/core"
+        },
+        "version": {
+          "$ref": "#/$defs/version"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "version"
+      ]
+    },
+    "library": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/library_name"
+        },
+        "version": {
+          "$ref": "#/$defs/version"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "version"
+      ]
+    },
+    "firmware_test": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/firmware_test_kind"
+        },
+        "expect": {
+          "$ref": "#/$defs/short_text"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "expect"
+      ]
+    },
+    "power": {
+      "type": "object",
+      "properties": {
+        "supply": {
+          "$ref": "#/$defs/supply"
+        },
+        "voltage_v": {
+          "$ref": "#/$defs/positive"
+        },
+        "current_ma": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/range"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "supply",
+        "voltage_v",
+        "current_ma"
+      ]
+    },
+    "range": {
+      "type": "object",
+      "properties": {
+        "min": {
+          "$ref": "#/$defs/nonnegative"
+        },
+        "max": {
+          "$ref": "#/$defs/nonnegative"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "min",
+        "max"
+      ]
+    },
+    "safety": {
+      "type": "object",
+      "properties": {
+        "level": {
+          "$ref": "#/$defs/safety_level"
+        },
+        "hazards": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/hazard"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "level",
+        "hazards"
+      ]
+    },
+    "deploy": {
+      "type": "object",
+      "properties": {
+        "mounting": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/text"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "soak_hours": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/count"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reference_check": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/text"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "mounting",
+        "soak_hours",
+        "reference_check"
+      ]
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+    },
+    "part_id": {
+      "type": "string",
+      "pattern": "^(?:boards|electronic|mechanical|material)/[a-z0-9][a-z0-9._-]{0,63}$"
+    },
+    "capability": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_]{0,63}$"
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9 ,.+_-]{0,78}[A-Za-z0-9.])?$"
+    },
+    "ref": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9_]{0,15}$"
+    },
+    "endpoint": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9_]{0,15}\\.[A-Za-z0-9+][A-Za-z0-9_+-]{0,23}$"
+    },
+    "net": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9+][A-Za-z0-9_+.-]{0,31}$"
+    },
+    "secret_name": {
+      "type": "string",
+      "pattern": "^[A-Z][A-Z0-9_]{0,63}$"
+    },
+    "library_name": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9 ._-]{0,62}[A-Za-z0-9])?$"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]{1,6}(?:\\.[0-9]{1,6}){1,3}$"
+    },
+    "core": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,31}$"
+    },
+    "part_number": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$"
+    },
+    "param_key": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,31}$"
+    },
+    "param_text": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+    },
+    "policy_category": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,30}(?:\\.[a-z0-9][a-z0-9-]{0,30}){0,3}$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "date": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    },
+    "path": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9_-])?(?:/[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9_-])?){0,7}$",
+      "maxLength": 255
+    },
+    "source_url": {
+      "type": "string",
+      "pattern": "^https://[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+(?::[0-9]{1,5})?(?:/[A-Za-z0-9._+-]+)*$",
+      "maxLength": 300
+    },
+    "rung": {
+      "enum": [
+        1,
+        2,
+        3,
+        4
+      ]
+    },
+    "trust": {
+      "enum": [
+        "catalogue",
+        "user-defined",
+        "imported"
+      ]
+    },
+    "difficulty": {
+      "enum": [
+        "beginner",
+        "intermediate",
+        "advanced"
+      ]
+    },
+    "hint_kind": {
+      "enum": [
+        "maker-part-number",
+        "listing-name"
+      ]
+    },
+    "check_kind": {
+      "enum": [
+        "presence",
+        "orientation",
+        "polarity",
+        "seating",
+        "reference",
+        "reading"
+      ]
+    },
+    "pass_rule": {
+      "enum": [
+        "user-confirms",
+        "in-range"
+      ]
+    },
+    "quantity": {
+      "enum": [
+        "voltage",
+        "current",
+        "resistance"
+      ]
+    },
+    "unit": {
+      "enum": [
+        "V",
+        "mA",
+        "ohm"
+      ]
+    },
+    "hazard_kind": {
+      "enum": [
+        "heat",
+        "fumes",
+        "sharp",
+        "battery",
+        "electrical",
+        "mains",
+        "moving-parts",
+        "chemical"
+      ]
+    },
+    "hazard_level": {
+      "enum": [
+        "low",
+        "medium",
+        "high"
+      ]
+    },
+    "safety_level": {
+      "enum": [
+        "none",
+        "low",
+        "medium",
+        "high"
+      ]
+    },
+    "supply": {
+      "enum": [
+        "usb",
+        "battery",
+        "dc-adapter",
+        "bench-supply",
+        "mains"
+      ]
+    },
+    "framework": {
+      "enum": [
+        "arduino"
+      ]
+    },
+    "flash_method": {
+      "enum": [
+        "usb-serial"
+      ]
+    },
+    "firmware_test_kind": {
+      "enum": [
+        "boot-banner",
+        "bus-scan",
+        "reading"
+      ]
+    },
+    "text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000,
+      "pattern": "\\S"
+    },
+    "short_text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200,
+      "pattern": "\\S"
+    },
+    "count": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "whole": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "positive": {
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "nonnegative": {
+      "type": "number",
+      "minimum": 0
+    },
+    "number": {
+      "type": "number"
+    },
+    "boolean": {
+      "type": "boolean"
+    },
+    "params": {
+      "type": "object",
+      "maxProperties": 32,
+      "propertyNames": {
+        "$ref": "#/$defs/param_key"
+      },
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "number"
+          },
+          {
+            "$ref": "#/$defs/param_text"
+          }
+        ]
+      }
+    },
+    "version_one": {
+      "const": 1
+    }
+  }
+}
