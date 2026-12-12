@@ -5,9 +5,11 @@ tests/fixtures/advisor_before_v1.py is scripts/advisor.py as it stood at
 byte. It is pinned by its git blob id, so an edit to the copy fails here
 instead of quietly moving the yardstick.
 
-Both advisors answer for every shipped project (all version 0) over several
+Both advisors answer for every shipped version 0 project over several
 inventories, with and without machines. Their results, shopping lists and
 printed reports must match, and the two keys version 1 added must be empty.
+A version 1 project in data/projects is left out, since the copy cannot read
+one; the eight projects shipped at 169586e must all still be compared.
 """
 import contextlib
 import hashlib
@@ -27,6 +29,11 @@ REFERENCE = ROOT / "tests" / "fixtures" / "advisor_before_v1.py"
 # git rev-parse 169586e:scripts/advisor.py
 REFERENCE_BLOB = "2801f9a4d1a42c5353bdc3859f9aa9bb441c8b73"
 ADDED_IN_V1 = ("filament", "optional")
+# The projects data/projects held at 169586e, all version 0.
+SHIPPED_BEFORE_V1 = {
+    "bird-feeder-cam", "camera-trap", "desk-air-quality", "env-monitor",
+    "lora-relay", "macro-keypad", "soil-moisture-nodes", "two-node-mesh",
+}
 
 # Stand-ins, so the comparison runs without OpenPartsCore. The shipped
 # projects' part ids are absent from it, which exercises "(not in registry)".
@@ -68,7 +75,8 @@ class VersionZeroParityTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.before = load_reference()
-        cls.projects = advisor.load_projects(ROOT / "data" / "projects")
+        cls.projects = [p for p in advisor.load_projects(ROOT / "data" / "projects")
+                        if advisor.manifest_version(p) == 0]
 
     def cases(self):
         """(label, registry, owned, machines) for every comparison."""
@@ -86,8 +94,11 @@ class VersionZeroParityTests(unittest.TestCase):
             for fleet, declared_or_none in (("no machines", None), ("machines", declared)):
                 yield f"{label}, {fleet}", registry, owned, declared_or_none
 
-    def test_the_projects_are_all_version_0(self):
-        self.assertEqual({advisor.manifest_version(p) for p in self.projects}, {0})
+    def test_every_project_shipped_before_version_1_is_still_compared(self):
+        # Fails if one of them is removed or rewritten as version 1: its
+        # parity would no longer be checked, which has to be a choice.
+        missing = SHIPPED_BEFORE_V1 - {p["id"] for p in self.projects}
+        self.assertEqual(missing, set(), "no longer compared as version 0")
 
     def test_results_shopping_lists_and_reports_match(self):
         for label, registry, owned, fleet in self.cases():
