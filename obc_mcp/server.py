@@ -87,14 +87,20 @@ def inventory() -> list:
 
 @server.tool()
 def list_projects() -> list:
-    """Every known project, with its requirements and difficulty."""
+    """Every known project, with its requirements and difficulty.
+
+    `schema_version` says which manifest shape the project is written in
+    (ADR-0008). A difficulty nobody stated is null in both versions: version 1
+    writes null, and version 0 leaves the key out.
+    """
     _, _, projects = _load()
     return [
         {
             "id": project["id"],
             "name": project["name"],
+            "schema_version": advisor.manifest_version(project),
             "description": project.get("description", ""),
-            "difficulty": project.get("difficulty", ""),
+            "difficulty": project.get("difficulty"),
             "requires": project.get("requires", []),
         }
         for project in projects
@@ -127,6 +133,11 @@ def gaps(project_id: str) -> dict:
     Parts to be made appear under `fabricate`, not under `gaps`, because they
     cannot be bought. Reporting one as a shortfall would put it on a shopping
     list where it would sit unbought forever.
+
+    A version 1 project also reports `filament`, one line per material class
+    its printed parts need, matched to spools by their registry identity, and
+    `optional`, the parts its bill of materials marks optional. A missing
+    filament class keeps it from being buildable; an optional part never does.
     """
     registry, owned, projects = _load()
     match = next((p for p in projects if p["id"] == project_id), None)
@@ -147,6 +158,10 @@ def shopping_list(project_ids: str = "", simultaneous: bool = False) -> dict:
 
     Parts to be made are absent by construction: nobody sells them, and
     listing one would read as an ordering oversight.
+
+    Filament no spool in stock supplies is listed apart, under `filament`,
+    without a quantity: its mass is not estimated yet, so the basis above
+    cannot apply to it.
     """
     registry, owned, projects = _load()
     chosen = projects
@@ -162,6 +177,7 @@ def shopping_list(project_ids: str = "", simultaneous: bool = False) -> dict:
     return {
         "basis": "simultaneous" if simultaneous else "sequential",
         "items": advisor.shopping_list(results, simultaneous),
+        "filament": advisor.filament_shopping(results),
     }
 
 

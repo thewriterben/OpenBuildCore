@@ -23,6 +23,12 @@ kept off the shopping list -- see ADR-0006.
 
 Suggestions for a missing capability are found by *searching the registry*,
 not from a hand-maintained list -- see DECISIONS.md ADR-0002.
+
+A schema version 1 manifest (ADR-0008) is read the same way, with three
+additions (ADR-0009): a line naming a part may be met by an alternate its bill
+of materials allows; a bill-of-materials line marked optional is reported but
+never holds a build up; and the filament its printed parts need is a line of
+its own, matched to spools by their identity in OpenPartsCore.
 """
 from __future__ import annotations
 
@@ -76,10 +82,153 @@ def load_inventory(path: Path, registry: dict) -> dict:
 
 
 def load_projects(projects_dir: Path) -> list[dict]:
-    return [
-        json.loads(path.read_text(encoding="utf-8"))
-        for path in sorted(projects_dir.glob("*.json"))
-    ]
+    projects = []
+    for path in sorted(projects_dir.glob("*.json")):
+        project = json.loads(path.read_text(encoding="utf-8"))
+        try:
+            manifest_version(project)
+        except ValueError as exc:
+            raise ValueError(f"{path.name}: {exc}") from None
+        projects.append(project)
+    return projects
+
+
+def manifest_version(project: dict) -> int:
+    """The schema version a manifest is written in: 0 or 1.
+
+    A manifest without one is version 0 (ADR-0008). Any other value is refused
+    rather than read by the nearest rules: a later version read as version 1
+    would be answered by rules its author never wrote for.
+    """
+    version = project.get("schema_version", 0)
+    # bool is an int in Python, and true is not a version.
+    if type(version) is not int or version not in (0, 1):
+        raise ValueError(
+            f"project {project.get('id', '?')!r} has schema_version {version!r}; "
+            "the advisor reads versions 0 and 1"
+        )
+    return version
+
+
+def alternates_for(part_id: str, bom: list) -> list[str]:
+    """The parts a version 1 manifest allows in place of `part_id`.
+
+    Read from the bill-of-materials lines that name the part. Where several do,
+    only the alternates all of them allow are kept: one line's alternate may be
+    wrong for another line's job, and pooling the need into one requirement
+    must not widen what any line accepts.
+    """
+    lines = [line for line in bom if line["part_id"] == part_id]
+    if not lines:
+        return []
+    allowed = list(lines[0].get("alternates") or [])
+    for line in lines[1:]:
+        allowed = [pid for pid in allowed if pid in (line.get("alternates") or [])]
+    return allowed
+
+
+def take(candidates: list[str], need: int, remaining: dict) -> tuple[list, int]:
+    """Take up to `need` units from `remaining`, trying candidates in order.
+
+    Returns what was taken, as (part_id, qty) pairs, and how many are still
+    needed. Whatever is taken is gone for every later requirement: this is
+    the exclusive half of ADR-0002.
+    """
+    allocated: list[tuple[str, int]] = []
+    for pid in candidates:
+        if need == 0:
+            break
+        got = min(need, remaining.get(pid, 0))
+        if got:
+            allocated.append((pid, got))
+            remaining[pid] -= got
+            need -= got
+    return allocated, need
+
+
+def spool_class(entry: dict) -> str | None:
+    """The material class a registry record supplies as filament, or None.
+
+    The class is the word a printed part and a machine use, such as "petg".
+    It is read from the record's identity in OpenPartsCore, never from
+    anything typed into the inventory (studio plan, section 11): a filament
+    reference is an identity, never a source of values (OpenDesignCore
+    ADR-0013). None means the record is not a filament spool at all.
+
+    A record is a spool when its identity's form is "filament", and its
+    class is the polymer as the vendor names it, lowercased. The review
+    status is not read: it judges the data sheet's values (OpenPartsCore
+    ADR-0007), not what the product is. Nor is the diameter: no machine
+    record states one yet. No vendor word is mapped onto another ("PLA+"
+    is not "pla"), since that would claim two products interchangeable
+    without a source; a word no manifest uses fails toward "missing".
+    """
+    identity = (entry.get("attributes") or {}).get("identity") or {}
+    if identity.get("form") != "filament":
+        return None            # pellets, resin, sheet, or not a material at all
+    polymer = identity.get("polymer")
+    if not isinstance(polymer, str) or not polymer:
+        return None            # a filament with no polymer named matches nothing
+    return polymer.lower()     # "PETG" -> "petg", the word manifests and machines use
+
+
+MASS_BASIS = (
+    "not estimated: the slice record gives a print's filament mass, "
+    "and no slice record records it yet"
+)
+
+
+def filament_lines(project: dict, stock: dict, registry: dict) -> list[dict]:
+    """What a version 1 project's printed parts need of filament.
+
+    `stock` is what is left once the project's parts are allocated, so a spool
+    a part line has already taken is not counted twice.
+
+    One line per material class. Filament is a part too (studio plan,
+    section 11), so a class no spool supplies is missing, keeps the project
+    from being buildable and goes on the shopping list. It is bought, not
+    made: the printed part itself is still judged under `fabricate`, and
+    ADR-0006's line between the two holds.
+
+    Two things are left unjudged and the line says so. The mass is not
+    estimated: the slice record gives it, and a size times a density would be
+    the guess ADR-0005 refused for print time. And a spool that is held is not
+    judged to hold enough: the inventory counts spools, not what is left on
+    them.
+    """
+    by_material: dict = {}
+    for part in project.get("printed_parts") or []:
+        by_material.setdefault(part.get("material"), []).append(part["ref"])
+
+    lines = []
+    for material, refs in by_material.items():
+        line = {
+            "requirement": f"filament:{material or 'unstated'}",
+            "material": material,
+            "printed_parts": refs,
+            "mass_g": None,
+            "mass_basis": MASS_BASIS,
+            "spools": [],
+        }
+        if material is None:
+            # Absence of a choice is not a shortfall: nothing to match yet.
+            line["status"] = "unstated"
+        else:
+            spools = sorted(
+                pid for pid, qty in stock.items()
+                if qty > 0 and pid in registry
+                and spool_class(registry[pid]) == material
+            )
+            line["spools"] = [{"part_id": pid, "qty": stock[pid]} for pid in spools]
+            line["status"] = "held" if spools else "missing"
+            if not spools:
+                line["suggestions"] = [
+                    {"part_id": pid, "name": entry["name"]}
+                    for pid, entry in sorted(registry.items())
+                    if spool_class(entry) == material
+                ][:5]
+        lines.append(line)
+    return lines
 
 
 def fabricate(req: dict, machines: list | None) -> dict:
@@ -133,7 +282,14 @@ def evaluate(project: dict, owned: dict, registry: dict,
 
     Made parts are evaluated separately against `machines` and never enter the
     parts allocation or the shopping list - see fabricate().
+
+    `requires` is the list of needs in both schema versions (ADR-0008 kept its
+    shape for that). A version 1 bill of materials adds no needs of its own:
+    its lines say which alternates a needed part may be swapped for, and which
+    parts are optional (ADR-0009).
     """
+    version = manifest_version(project)
+    bom = (project.get("bom") or []) if version == 1 else []
     remaining = dict(owned)
     satisfied, gaps, fabricated = [], [], []
 
@@ -141,18 +297,22 @@ def evaluate(project: dict, owned: dict, registry: dict,
     for req in to_make:
         fabricated.append(fabricate(req, machines))
 
-    requirements = sorted(
-        (r for r in project.get("requires", []) if not r.get("make")),
-        key=lambda r: 0 if r.get("part_id") else 1,
+    requirements = [
+        (req, alternates_for(req["part_id"], bom) if req.get("part_id") else [])
+        for req in project.get("requires", []) if not req.get("make")
+    ]
+    # Narrowest first (ADR-0002): a part with no stand-in, then a part with
+    # alternates, then a capability that any of several parts meets.
+    requirements.sort(
+        key=lambda pair: 2 if not pair[0].get("part_id") else 1 if pair[1] else 0
     )
 
-    for req in requirements:
-        need = int(req.get("qty", 1))
+    for req, alternates in requirements:
         label = req.get("part_id") or f"capability:{req['capability']}"
-        allocated: list[tuple[str, int]] = []
 
         if req.get("part_id"):
-            candidates = [req["part_id"]] if req["part_id"] in remaining else []
+            # The part itself first, then each alternate in the manifest's order.
+            candidates = [req["part_id"], *alternates]
         else:
             cap = req["capability"]
             candidates = sorted(
@@ -160,14 +320,7 @@ def evaluate(project: dict, owned: dict, registry: dict,
                 if cap in capabilities_of(registry[pid])
             )
 
-        for pid in candidates:
-            if need == 0:
-                break
-            take = min(need, remaining.get(pid, 0))
-            if take:
-                allocated.append((pid, take))
-                remaining[pid] -= take
-                need -= take
+        allocated, need = take(candidates, int(req.get("qty", 1)), remaining)
 
         record = {
             "requirement": label,
@@ -175,12 +328,41 @@ def evaluate(project: dict, owned: dict, registry: dict,
             "qty_required": int(req.get("qty", 1)),
             "allocated": [{"part_id": p, "qty": q} for p, q in allocated],
         }
+        if alternates:
+            record["alternates"] = alternates
         if need == 0:
             satisfied.append(record)
         else:
             record["qty_short"] = need
-            record["suggestions"] = suggest(req, registry, owned)
+            record["suggestions"] = suggest(req, registry, owned, alternates)
             gaps.append(record)
+
+    # Filament is a need too (studio plan, section 11), so it is matched
+    # against what the parts left, before any extra can take a spool.
+    filament = filament_lines(project, remaining, registry) if version == 1 else []
+
+    # Optional bill-of-materials lines are settled last, from whatever the
+    # needs left, so an extra never takes a part a need could use. A line
+    # `requires` also names is a need, and was settled above.
+    named = {r["part_id"] for r in project.get("requires", []) if r.get("part_id")}
+    optional = []
+    for line in bom:
+        if not line.get("optional") or line["part_id"] in named:
+            continue
+        line_alternates = list(line.get("alternates") or [])
+        allocated, short = take(
+            [line["part_id"], *line_alternates], int(line.get("qty", 1)), remaining)
+        record = {
+            "ref": line["ref"],
+            "part_id": line["part_id"],
+            "role": line.get("role"),
+            "qty_required": int(line.get("qty", 1)),
+            "allocated": [{"part_id": p, "qty": q} for p, q in allocated],
+            "qty_short": short,
+        }
+        if line_alternates:
+            record["alternates"] = line_alternates
+        optional.append(record)
 
     # Two booleans, not one, because they fail differently and are fixed
     # differently: `buildable` is a shopping question, `makeable` is a
@@ -197,22 +379,29 @@ def evaluate(project: dict, owned: dict, registry: dict,
     return {
         "project": project["id"],
         "name": project["name"],
-        "buildable": not gaps,
+        "buildable": not gaps and all(f["status"] != "missing" for f in filament),
         "makeable": makeable,
         "satisfied": satisfied,
         "gaps": gaps,
         "fabricate": fabricated,
+        "filament": filament,
+        "optional": optional,
     }
 
 
-def suggest(req: dict, registry: dict, owned: dict) -> list[dict]:
-    """Registry-derived suggestions. No hand-maintained lists."""
+def suggest(req: dict, registry: dict, owned: dict,
+            alternates: list = ()) -> list[dict]:
+    """Registry-derived suggestions. No hand-maintained lists.
+
+    A missing part is suggested as itself, then as each alternate its
+    manifest allows, in the manifest's order.
+    """
     if req.get("part_id"):
-        entry = registry.get(req["part_id"])
-        return [{
-            "part_id": req["part_id"],
-            "name": entry["name"] if entry else "(not in registry)",
-        }]
+        return [
+            {"part_id": pid,
+             "name": registry[pid]["name"] if pid in registry else "(not in registry)"}
+            for pid in (req["part_id"], *alternates)
+        ]
     cap = req["capability"]
     found = [
         {"part_id": pid, "name": entry["name"]}
@@ -256,16 +445,55 @@ def shopping_list(results: list, simultaneous: bool) -> list:
     )
 
 
-def render_shopping(items: list, simultaneous: bool) -> None:
+def filament_shopping(results: list) -> list:
+    """The filament classes no spool in stock supplies, across projects.
+
+    Kept apart from shopping_list(): ADR-0004's basis, one at a time or all at
+    once, is a rule for adding up counts, and a filament line has no count to
+    add while its mass is not estimated. So each line names the class, the
+    projects it unlocks, and says the amount is unknown.
+    """
+    needed: dict[str, dict] = {}
+    for result in results:
+        for line in result["filament"]:
+            if line["status"] != "missing":
+                continue
+            entry = needed.setdefault(
+                line["material"],
+                {
+                    "requirement": line["requirement"],
+                    "material": line["material"],
+                    "mass_g": None,
+                    "mass_basis": line["mass_basis"],
+                    "unlocks": [],
+                    "suggestions": line["suggestions"],
+                },
+            )
+            entry["unlocks"].append(result["project"])
+    return sorted(
+        needed.values(), key=lambda e: (-len(e["unlocks"]), e["material"])
+    )
+
+
+def render_shopping(items: list, simultaneous: bool, filament: list = ()) -> None:
     basis = "all at once" if simultaneous else "one at a time"
-    if not items:
+    if not items and not filament:
         print("Nothing to buy: every project is buildable from stock.")
         return
-    print(f"Shopping list (assuming you build them {basis}):\n")
+    if items:
+        print(f"Shopping list (assuming you build them {basis}):\n")
     for item in items:
         unlocks = ", ".join(item["unlocks"])
         print(f"  {item['qty']:>3}x  {item['requirement']}")
         print(f"        unlocks: {unlocks}")
+        for suggestion in item["suggestions"][:3]:
+            print(f"        e.g. {suggestion['part_id']} - {suggestion['name']}")
+        print()
+    if filament:
+        print("Filament no spool in stock supplies (how much is not estimated):\n")
+    for item in filament:
+        print(f"         {item['requirement']}")
+        print(f"        unlocks: {', '.join(item['unlocks'])}")
         for suggestion in item["suggestions"][:3]:
             print(f"        e.g. {suggestion['part_id']} - {suggestion['name']}")
         print()
@@ -295,6 +523,19 @@ def render(result: dict) -> None:
         )
         for suggestion in gap["suggestions"]:
             print(f"           consider {suggestion['part_id']} - {suggestion['name']}")
+    for line in result["filament"]:
+        label, used_by = line["requirement"], ", ".join(line["printed_parts"])
+        if line["status"] == "held":
+            using = ", ".join(f"{s['qty']}x {s['part_id']}" for s in line["spools"])
+            print(f"    ok   {label:<34} <- {using}  (for {used_by})")
+            print("           held is not enough: how much it needs is not "
+                  "estimated, and spools left are not weighed")
+        elif line["status"] == "missing":
+            print(f"    NEED {label:<34} no spool of it in stock  (for {used_by})")
+            for suggestion in line["suggestions"]:
+                print(f"           consider {suggestion['part_id']} - {suggestion['name']}")
+        else:
+            print(f"    ?    {label:<34} no material chosen yet  (for {used_by})")
     for made in result["fabricate"]:
         size = made["size_mm"]
         label = f"make:{made['make']}"
@@ -317,6 +558,14 @@ def render(result: dict) -> None:
                     print(f"           {verdict['machine_id']}: {blocker}")
             print("           Not a shopping problem: no machine you own can "
                   "make this, so it is absent from the shopping list.")
+    for extra in result["optional"]:
+        label = f"{extra['ref']} {extra['part_id']}"
+        if extra["qty_short"] == 0:
+            using = ", ".join(f"{a['qty']}x {a['part_id']}" for a in extra["allocated"])
+            print(f"    opt  {label:<34} <- {using}")
+        else:
+            print(f"    opt  {label:<34} short {extra['qty_short']} of "
+                  f"{extra['qty_required']}: optional, the build does not wait for it")
 
 
 def main() -> int:
@@ -347,7 +596,14 @@ def main() -> int:
 
     registry = load_registry(args.parts)
     owned = load_inventory(args.inventory, registry)
-    projects = load_projects(ROOT / "data" / "projects")
+    try:
+        projects = load_projects(ROOT / "data" / "projects")
+    except ValueError as exc:
+        # The command line stops with the message, as the other loaders do.
+        # load_projects raises ValueError rather than SystemExit because obc_mcp
+        # calls it too, and the MCP library turns an Exception into a tool error
+        # but lets SystemExit end the server.
+        raise SystemExit(str(exc)) from None
     machines = (machines_lib.load_machines(args.machines)
                 if args.machines.exists() else None)
 
@@ -393,12 +649,13 @@ def main() -> int:
                 return 2
         results = [evaluate(p, owned, registry, machines) for p in chosen]
         items = shopping_list(results, args.simultaneous)
+        filament = filament_shopping(results)
         if args.json:
             print(json.dumps(
                 {"basis": "simultaneous" if args.simultaneous else "sequential",
-                 "items": items}, indent=2))
+                 "items": items, "filament": filament}, indent=2))
         else:
-            render_shopping(items, args.simultaneous)
+            render_shopping(items, args.simultaneous, filament)
         return 0
 
     results = [evaluate(p, owned, registry, machines) for p in projects]
