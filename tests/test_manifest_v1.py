@@ -1,0 +1,549 @@
+"""Schema version 1 of the project manifest: the version switch, the fixture, hostile samples.
+
+The fixture, tests/fixtures/env-monitor-modules.json, is shaped like the studio
+plan's env-monitor-modules illustration (section 7, C1). It stays a test fixture
+until A2 puts the real project in data/projects/ (ADR-0008). Every hostile
+sample is the fixture with one thing changed, and the fixture on its own is
+accepted, so each refusal comes from that change.
+
+Row A1's hostile samples, each refused by name: a script link, a G-code
+attachment, a path that climbs out, a string with shell metacharacters in a
+field that can reach a command line (SEC-12's "; calc"), mains wiring in a
+guided-tier project, and a missing refusal-category declaration on an imported
+project.
+"""
+
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+
+import validate  # noqa: E402
+
+ROOT = Path(__file__).resolve().parent.parent
+FIXTURE = Path(__file__).resolve().parent / "fixtures" / "env-monitor-modules.json"
+SHA = "0" * 64
+
+# A stand-in registry. The fixture's parts are placeholders, so it is checked
+# against their ids rather than against the shipped registry.
+IDS = {
+    "boards/placeholder-development-board",
+    "electronic/placeholder-climate-sensor-breakout",
+    "electronic/placeholder-pin-compatible-breakout",
+    "electronic/placeholder-four-way-lead",
+    "electronic/placeholder-display",
+}
+CAPS = {"gpio", "sensor_read"}
+
+DELETE = object()
+
+
+def fixture() -> dict:
+    return json.loads(FIXTURE.read_text(encoding="utf-8"))
+
+
+def changed(*changes) -> dict:
+    """The fixture with each (path, value) applied; a path is keys and indexes, DELETE removes."""
+    document = fixture()
+    for path, value in changes:
+        target = document
+        for key in path[:-1]:
+            target = target[key]
+        if value is DELETE:
+            del target[path[-1]]
+        else:
+            target[path[-1]] = value
+    return document
+
+
+def location(path) -> str:
+    """Where the validator reports a field: bom[0].ref, firmware.core.name."""
+    text = ""
+    for key in path:
+        if isinstance(key, int):
+            text += f"[{key}]"
+        else:
+            text += f".{key}" if text else key
+    return text
+
+
+def source(url: str) -> dict:
+    return {"source": {"url": url, "sha256": SHA}, "derived_from": None}
+
+
+class _Case(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.folder = Path(temporary.name)
+
+    def check(self, document, name="env-monitor-modules") -> list:
+        """Write a document (parsed, JSON text or raw bytes) as name.json and check it."""
+        if not isinstance(document, (str, bytes)):
+            document = json.dumps(document)
+        if isinstance(document, str):
+            document = document.encode("utf-8")
+        path = self.folder / f"{name}.json"
+        path.write_bytes(document)
+        return validate.check_project(path, IDS, CAPS)
+
+    def assertRefused(self, errors, *fragments):
+        """One error carries every fragment."""
+        if not any(all(fragment in error for fragment in fragments) for error in errors):
+            self.fail(f"no error carries all of {fragments!r}; the errors were:\n  "
+                      + "\n  ".join(errors or ["(none)"]))
+
+    def assertAccepted(self, errors):
+        self.assertEqual(errors, [], "\n".join(errors))
+
+    def refuses(self, *cases):
+        """Each case is (label, document, fragment, ...): the document is refused with them."""
+        for label, document, *fragments in cases:
+            with self.subTest(label):
+                self.assertRefused(self.check(document), *fragments)
+
+
+class VersionSwitchTests(_Case):
+    """Version 0 files get version 0's rules, version 1 files version 1's, and others neither."""
+
+    def test_the_fixture_validates_as_schema_version_1(self):
+        document = fixture()
+        self.assertEqual(document["schema_version"], 1)
+        # env-monitor stays the custom-board project; the build from modules
+        # is a project of its own (CMP-06).
+        self.assertEqual(document["id"], "env-monitor-modules")
+        self.assertAccepted(self.check(document))
+
+    def test_version_0_files_are_checked_by_version_0_rules(self):
+        # An empty related_designs list is valid in version 0, where two
+        # shipped projects write it, and refused in version 1. The same field
+        # under each version shows which rules ran.
+        version_0 = {"schema_version": 0, "id": "thing", "name": "Thing",
+                     "description": "A thing.", "requires": [{"capability": "gpio", "qty": 1}],
+                     "related_designs": []}
+        self.assertAccepted(self.check(version_0, name="thing"))
+        self.assertRefused(self.check(changed((("related_designs",), []))),
+                           ": related_designs: ", "is an empty array")
+
+    def test_a_file_without_a_version_is_a_version_0_file(self):
+        self.assertRefused(self.check(changed((("schema_version",), DELETE))),
+                           "missing required field 'schema_version'")
+
+    def test_the_shipped_projects_reach_the_version_0_rules(self):
+        # The full check against the registry is CI's validate step. This one
+        # needs no registry: it asks only which rules each file reaches.
+        projects = sorted((ROOT / "data" / "projects").glob("*.json"))
+        self.assertGreaterEqual(len(projects), 8)
+        for path in projects:
+            with self.subTest(project=path.name):
+                self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["schema_version"], 0)
+                errors = validate.check_project(path, set(), set())
+                self.assertEqual([e for e in errors if "version" in e], [])
+
+    def test_an_unknown_version_fails_loudly_and_names_the_version(self):
+        for version in (2, 7, -1, 10**30):
+            with self.subTest(version=version):
+                errors = self.check(changed((("schema_version",), version)))
+                self.assertEqual(len(errors), 1, errors)
+                self.assertRefused(
+                    errors, f"schema_version {version} is not a version this validator knows")
+
+    def test_a_version_that_is_not_an_integer_is_refused(self):
+        # In Python True == 1 and 0.0 == 0, so a switch written as
+        # `version == 1` would read these as versions. JSON does not.
+        for version in (True, False, 1.0, 0.0, "1", None, [1]):
+            with self.subTest(version=version):
+                errors = self.check(changed((("schema_version",), version)))
+                self.assertEqual(len(errors), 1, errors)
+                self.assertRefused(errors, "not an integer")
+
+    def test_a_version_written_twice_is_refused(self):
+        text = json.dumps(fixture()).replace(
+            '"schema_version": 1', '"schema_version": 0, "schema_version": 1', 1)
+        self.assertRefused(self.check(text), "schema_version appears twice")
+
+
+class HostileSampleTests(_Case):
+    """Row A1's hostile samples, and SEC-12's "; calc", each refused by name."""
+
+    def test_a_script_link_is_refused(self):
+        for url in ("https://example.org/tools/install.sh",
+                    "https://example.org/tools/Setup.PS1",
+                    "https://example.org/tools/run.bat"):
+            with self.subTest(source=url):
+                self.assertRefused(self.check(changed((("provenance",), source(url)))),
+                                   ": provenance.source.url: ", "which marks a script")
+        self.refuses(
+            ("javascript", changed((("steps", 0, "text"), "Then open javascript:alert(1)")),
+             ": steps[0].text: ", "holds a link"),
+            ("script tag", changed((("steps", 0, "text"), "Paste <script>run()</script> in")),
+             ": steps[0].text: ", "holds a script tag"),
+            ("spaced tag", changed((("deploy", "mounting"), "Paste < SCRIPT src=run> in")),
+             ": deploy.mounting: ", "holds a script tag"))
+
+    def test_any_other_link_is_refused(self):
+        text = ("steps", 0, "text")
+        self.refuses(*(
+            (sample, changed((text, sample)), ": steps[0].text: ", "holds a link")
+            for sample in ("Read https://example.org/guide first.", "See www.example.org.",
+                           "Write to mailto:someone", "Load data:text/html,hi", "file:///C:/x")))
+        self.refuses(*(
+            (url, changed((("provenance",), source(url))), ": provenance.source.url: ", refusal)
+            for url, refusal in (
+                ("http://example.org/case.3mf", "is plain http"),
+                ("ftp://example.org/case.3mf", "is not an https link"),
+                ("https://example.org/case.3mf?v=2", "has a query or a fragment"),
+                ("https://example.org/case.3mf#top", "has a query or a fragment"),
+                ("https://user@example.org/case.3mf", "carries user information"),
+                ("https://example.org/%2e%2e/case.3mf", "is percent-encoded"),
+                ("https://127.0.0.1/case.3mf", "names its host by number"),
+                ("https://0x7f.1/case.3mf", "names its host by number"),
+                ("https://[::1]/case.3mf", "names its host by number"),
+                ("https://example.org/a/../case.3mf", "has a '.' or '..' segment"))))
+        # The one link a manifest may hold: https, one file, pinned by its hash.
+        self.assertAccepted(self.check(changed(
+            (("provenance",), source("https://example.org/designs/env-monitor/case.3mf")))))
+
+    def test_a_gcode_attachment_is_refused(self):
+        for path in ("models/case.gcode", "models/case.gcode.3mf", "models/case.bgcode",
+                     "models/CASE.GCO"):
+            part = dict(fixture()["printed_parts"][0], model=None, params=None,
+                        file={"path": path, "sha256": SHA})
+            with self.subTest(file=path):
+                self.assertRefused(self.check(changed((("printed_parts", 0), part))),
+                                   ": printed_parts[0].file.path: ", "which marks G-code")
+        self.refuses(
+            ("source", changed((("provenance",), source("https://example.org/plate.gcode.3mf"))),
+             ": provenance.source.url: ", "which marks G-code"),
+            ("inline move", changed((("deploy", "mounting"), "Send G1 X10 Y10 E5 first.")),
+             ": deploy.mounting: ", "holds G-code"),
+            ("inline heat", changed((("steps", 0, "text"), "Start with M104 S200.")),
+             ": steps[0].text: ", "holds G-code"))
+        # The same file as a model is accepted: the refusal is the G-code's.
+        part = dict(fixture()["printed_parts"][0], model=None, params=None,
+                    file={"path": "models/case.3mf", "sha256": SHA})
+        self.assertAccepted(self.check(changed((("printed_parts", 0), part))))
+
+    def test_a_binary_is_refused(self):
+        self.refuses(*(
+            (sketch, changed((("firmware", "sketch"), sketch)), ": firmware.sketch: ",
+             "which marks an executable or a firmware image")
+            for sketch in ("firmware/blink.bin", "firmware/blink.uf2", "firmware/blink.hex")))
+        self.refuses(("encoded run", changed((("description",), "QUJD" * 40)),
+                      ": description: ", "holds a long encoded run"))
+
+    def test_a_path_that_climbs_out_is_refused(self):
+        part = dict(fixture()["printed_parts"][0], model=None, params=None,
+                    file={"path": "../case.stl", "sha256": SHA})
+        self.refuses(
+            *((f"{location(path)} {value}", changed((path, value)), f": {location(path)}: ",
+               "climbs out of the project folder", "(T2)")
+              for path, extension in ((("steps", 2, "pictures", 0, "path"), "png"),
+                                      (("firmware", "sketch"), "ino"))
+              for value in (f"../secret.{extension}", f"pictures/../../secret.{extension}",
+                            f"a/b/../../../secret.{extension}")),
+            ("printed file", changed((("printed_parts", 0), part)),
+             ": printed_parts[0].file.path: ", "climbs out of the project folder"))
+
+    def test_a_path_that_leaves_the_project_another_way_is_refused(self):
+        picture = ("steps", 2, "pictures", 0, "path")
+        self.refuses(*(
+            (value, changed((picture, value)), ": steps[2].pictures[0].path: ", refusal)
+            for value, refusal in (
+                ("/etc/passwd.png", "is absolute"),
+                ("C:/Windows/win.png", "is absolute"),
+                ("C:win.png", "is absolute"),
+                ("//server/share/x.png", "is absolute"),
+                ("\\\\server\\share\\x.png", "is absolute"),
+                ("~/x.png", "is absolute"),
+                ("pictures\\..\\x.png", "uses a backslash"),
+                ("./x.png", "an empty or '.' segment"),
+                ("pictures//x.png", "an empty or '.' segment"),
+                ("pictures/x.png/", "an empty or '.' segment"),
+                ("%2e%2e/x.png", "(SEC-12)"),
+                ("\uff0e\uff0e/x.png", "path segment pattern"),
+                ("pictures/CON.png", "a Windows device name"),
+                ("pictures/lpt1.webp", "a Windows device name"),
+                ("pictures/step.svg", "is not allowed here"))))
+
+    def test_shell_metacharacters_are_refused_in_fields_that_can_reach_a_command_line(self):
+        # SEC-12: arguments go to a program as a list, never through a shell.
+        # These fields are refused anyway, so a slip in that rule is not an
+        # injection.
+        fields = (
+            ("id",), ("name",), ("tools", 0), ("skills", 0),
+            ("requires", 0, "part_id"), ("requires", 3, "make"), ("requires", 3, "material"),
+            ("bom", 0, "ref"), ("bom", 0, "part_id"), ("bom", 0, "role"),
+            ("bom", 1, "alternates", 0), ("bom", 1, "distributor_hints", 0, "source"),
+            ("bom", 1, "distributor_hints", 0, "value"),
+            ("printed_parts", 0, "ref"), ("printed_parts", 0, "model"),
+            ("printed_parts", 0, "params", "board"), ("printed_parts", 0, "material"),
+            ("printed_parts", 0, "fit_critical", 0),
+            ("wiring", 0, "net"), ("wiring", 0, "from"),
+            ("steps", 0, "parts", 0), ("steps", 2, "check", "against"),
+            ("steps", 2, "pictures", 0, "path"),
+            ("firmware", "board"), ("firmware", "sketch"), ("firmware", "core", "name"),
+            ("firmware", "core", "version"), ("firmware", "libraries", 0, "name"),
+            ("firmware", "libraries", 0, "version"),
+        )
+        self.refuses(*(
+            (location(path), changed((path, "x; calc")), f": {location(path)}: ", "(SEC-12)")
+            for path in fields))
+        self.refuses(
+            ("policy category", changed((("policy_categories",), ["weapons.firearms; calc"])),
+             "(SEC-12)"),
+            ("secret name", changed((("firmware", "secrets"), ["WIFI_PASSWORD; calc"])),
+             "(SEC-12)"),
+            ("parameter name", changed((("printed_parts", 0, "params"), {"board; calc": "U1"})),
+             "(SEC-12)"))
+
+    def test_every_shell_form_is_refused(self):
+        library = ("firmware", "libraries", 0, "name")
+        self.refuses(*(
+            (repr(value), changed((library, value)), ": firmware.libraries[0].name: ", "(SEC-12)")
+            for value in ("$(calc)", "`calc`", "x && calc", "x || calc", "x | calc", "x & calc",
+                          "x > out", "x < in", "x\ncalc", "x\rcalc", "%COMSPEC%", "!calc",
+                          "x'calc", 'x"calc', "x\\calc", "x#calc", "~calc", "x*", "x?")))
+        self.refuses(
+            ("option", changed((library, "-rf")), "starts with '-'"),
+            ("long option", changed((library, "--output=calc")), "starts with '-'"),
+            ("option segment", changed((("firmware", "sketch"), "firmware/-rf.ino")),
+             "starts with '-'"))
+
+    def test_mains_wiring_in_a_guided_tier_project_is_refused(self):
+        samples = [
+            ("mains supply at rung 1", changed((("power", "supply"), "mains"))),
+            ("mains step hazard at rung 1",
+             changed((("steps", 3, "hazards"), [{"kind": "mains", "level": "high"}]))),
+            ("mains safety hazard at rung 2", changed(
+                (("rung",), 2), (("safety",), {"level": "high", "hazards": [
+                    {"kind": "electrical", "level": "low"}, {"kind": "mains", "level": "high"}]}))),
+            ("rung that cannot be read", changed((("rung",), "1"), (("power", "supply"), "mains"))),
+        ]
+        for net in ("MAINS_L", "mains_in", "230VAC", "AC_N", "LIVE", "Neutral"):
+            for rung in (1, 2):
+                document = changed((("rung",), rung))
+                document["wiring"].append({"net": net, "from": "U1.VIN", "to": "U3.VIN"})
+                samples.append((f"net {net} at rung {rung}", document))
+        self.refuses(*((label, document, ": safety: ",
+                        "the guided tiers contain no mains wiring at all")
+                       for label, document in samples))
+        self.assertRefused(self.check(samples[3][1]),
+                           "cannot be read, so it is held to the guided rule")
+
+    def test_mains_at_rungs_3_and_4_is_allowed_and_declared(self):
+        for rung in (3, 4):
+            with self.subTest(rung=rung):
+                document = changed((("rung",), rung), (("power", "supply"), "mains"),
+                                   (("power", "voltage_v"), 230))
+                self.assertRefused(self.check(document), ": safety.hazards: ",
+                                   "declares no mains hazard here")
+                document["safety"] = {"level": "high", "hazards": [
+                    {"kind": "electrical", "level": "low"}, {"kind": "mains", "level": "high"}]}
+                self.assertAccepted(self.check(document))
+
+    def test_an_imported_project_without_a_refusal_category_declaration_is_refused(self):
+        declaration = "needs a person's refusal-category declaration"
+        self.refuses(
+            ("imported, null", changed((("trust",), "imported")),
+             ": policy_categories: ", f"an imported project {declaration}"),
+            ("user-defined, null", changed((("trust",), "user-defined")),
+             ": policy_categories: ", f"a user-defined project {declaration}"),
+            ("unreadable trust, null", changed((("trust",), "official")),
+             ": policy_categories: ", f"a project not marked catalogue {declaration}"))
+        errors = self.check(changed((("trust",), "imported"), (("policy_categories",), DELETE)))
+        self.assertRefused(errors, 'missing field "policy_categories"')
+        self.assertRefused(errors, f"an imported project {declaration}")
+
+    def test_a_declaration_a_person_made_is_accepted(self):
+        for trust in ("imported", "user-defined"):
+            for declared in (["none"], ["weapons.firearms"], ["regulated.rf", "covert.surveillance"]):
+                with self.subTest(trust=trust, declared=declared):
+                    self.assertAccepted(self.check(changed(
+                        (("trust",), trust), (("policy_categories",), declared))))
+        # A catalogue project's null is the catalogue's own "none" (PD-5).
+        self.assertIsNone(fixture()["policy_categories"])
+        self.assertAccepted(self.check(fixture()))
+
+    def test_a_declaration_that_contradicts_itself_is_refused(self):
+        self.refuses(*(
+            (str(declared), changed((("trust",), "imported"), (("policy_categories",), declared)),
+             ": policy_categories: ", refusal)
+            for declared, refusal in ((["none", "weapons.firearms"], "alongside"),
+                                      (["regulated.rf", "regulated.rf"], "repeats"),
+                                      ([], "is an empty array"))))
+
+    def test_a_price_or_a_flash_setting_is_refused(self):
+        self.refuses(*(
+            (location(path), changed((path, 4)), f'unknown field "{path[-1]}"',
+             "a manifest never stores a price (C1)")
+            for path in (("bom", 0, "unit_price"), ("bom", 0, "currency"),
+                         ("requires", 0, "price"), ("cost",))))
+        self.refuses(*(
+            (key, changed((("firmware", key), "COM3")), f'unknown field "{key}"', "(SEC-12)")
+            for key in ("port", "fqbn", "upload_command", "build_properties")))
+
+
+class StructureTests(_Case):
+    """Version 1's own rules, one sample each."""
+
+    def test_objects_are_closed_and_written_out(self):
+        self.refuses(
+            ("unknown field", changed((("colour",), "red")), 'unknown field "colour"'),
+            ("missing field", changed((("deploy",), DELETE)), 'missing field "deploy"'),
+            ("null", changed((("description",), None)), ": description: ", "must not be null"),
+            ("empty list", changed((("tools",), [])), ": tools: ",
+             "write null when there is nothing to list"),
+            ("empty requires", changed((("requires",), [])), ": requires: ",
+             "it needs at least one entry"))
+
+    def test_a_requirement_keeps_the_version_0_shape(self):
+        # Version 0 notes run to 314 characters; a requirement holds only the
+        # keys that apply to it.
+        note = ("Any board with this pin order works; check it against the picture first. " * 5)
+        self.assertAccepted(self.check(changed((("requires", 0, "note"), note[:314]))))
+        self.refuses(
+            ("two kinds", changed((("requires", 0, "capability"), "gpio")),
+             "needs exactly one of part_id, capability or make"),
+            ("unknown part", changed((("requires", 0, "part_id"), "boards/not-a-part")),
+             "is not in the registry"),
+            ("unknown capability", changed((("requires", 0), {"capability": "teleport", "qty": 1})),
+             "is provided by no registry part"))
+
+    def test_scalars(self):
+        hint = ("bom", 1, "distributor_hints", 0)
+        self.refuses(
+            ("blank", changed((("description",), "   ")), ": description: ", "is blank"),
+            ("too long", changed((("description",), "x" * 2001)), "the limit is 2000"),
+            ("NaN", changed((("power", "voltage_v"), float("nan"))), "not a finite number"),
+            ("infinity", changed((("power", "voltage_v"), float("inf"))), "not a finite number"),
+            ("fraction", changed((("bom", 0, "qty"), 1.0)), ": bom[0].qty: ",
+             "write a whole number, without a fraction"),
+            ("boolean", changed((("bom", 0, "qty"), True)), ": bom[0].qty: "),
+            ("enum", changed((("difficulty",), "expert")), "is not one of"),
+            ("date", changed((hint + ("checked_on",), "2026-02-30")),
+             "is not a date on the calendar"))
+
+    def test_a_key_written_twice_is_refused_wherever_it_is(self):
+        text = json.dumps(fixture()).replace('"supply": "usb"', '"supply": "mains", "supply": "usb"')
+        self.assertRefused(self.check(text), "the key \"supply\" appears twice in one object")
+
+    def test_an_invisible_or_control_character_is_refused(self):
+        self.refuses(*(
+            (code, changed((("description",), f"Plain text{character}hidden")),
+             ": description: ", f"the invisible or control character {code}")
+            for character, code in (("\u202e", "U+202E"), ("\x00", "U+0000"),
+                                    ("\U000e0041", "U+E0041"), ("\u200b", "U+200B"),
+                                    ("\ud800", "U+D800"))))
+
+    def test_parts_and_refs(self):
+        own = fixture()["bom"][1]["part_id"]
+        self.refuses(
+            ("repeated ref", changed((("bom", 1, "ref"), "U1")), "is already the ref of"),
+            ("printed ref", changed((("printed_parts", 0, "ref"), "U1")), "is already the ref of"),
+            ("unknown part", changed((("bom", 0, "part_id"), "boards/not-a-part")),
+             "is not in the registry"),
+            ("own alternate", changed((("bom", 1, "alternates"), [own])), "is the line's own part"),
+            ("model and file", changed((("printed_parts", 0, "file"),
+                                        {"path": "models/case.stl", "sha256": SHA})),
+             "needs exactly one of model (generated from params) and file"),
+            ("params on a file", changed((("printed_parts", 0, "model"), None),
+                                         (("printed_parts", 0, "file"),
+                                          {"path": "models/case.stl", "sha256": SHA})),
+             "parameters belong to a generated model"))
+
+    def test_wiring(self):
+        def wired(wire):
+            document = fixture()
+            document["wiring"].append(wire)
+            return document
+
+        self.refuses(
+            ("short", wired({"net": "SCL", "from": "U1.SDA", "to": "U3.SCL"}),
+             "a pin belongs to one net, so this wiring is a short"),
+            ("printed part", wired({"net": "GND", "from": "U1.GND", "to": "CASE.GND"}),
+             "a printed part, which has no pins"),
+            ("unknown ref", wired({"net": "GND", "from": "U1.GND", "to": "U9.GND"}),
+             "names no bom line; a wire runs between pins"),
+            ("to itself", wired({"net": "GND", "from": "U1.GND", "to": "U1.GND"}), "to itself"),
+            ("repeated", wired({"net": "GND", "from": "U1.GND", "to": "U2.GND"}),
+             "repeats the wire"))
+
+    def test_steps_and_readings(self):
+        reading = {"quantity": "current", "unit": "mA", "min": 20, "max": 120}
+        self.refuses(
+            ("numbering", changed((("steps", 1, "n"), 3)), "steps are numbered from 1, in order"),
+            ("unknown part", changed((("steps", 0, "parts"), ["U9"])),
+             "names no bom line or printed part"),
+            ("unknown tool", changed((("steps", 3, "tools"), ["oscilloscope"])),
+             "is not in the project's tools"),
+            ("hazard twice", changed((("steps", 3, "hazards"), [
+                {"kind": "electrical", "level": "low"}, {"kind": "electrical", "level": "medium"}])),
+             "more than once; give each kind once"),
+            ("reading missing", changed((("steps", 3, "reading"), None)),
+             "a reading check needs its reading"),
+            ("reading confirmed", changed((("steps", 3, "check", "pass"), "user-confirms")),
+             "a reading check passes when the reading is in range (in-range)"),
+            ("presence in range", changed((("steps", 0, "check", "pass"), "in-range")),
+             "passes when the user confirms it (user-confirms)"),
+            ("reading on presence", changed((("steps", 0, "reading"), reading)),
+             "check takes no reading; write null"),
+            ("unit", changed((("steps", 3, "reading", "unit"), "V")), "is not the unit for"),
+            ("range", changed((("steps", 3, "reading", "min"), 200)), "is above max"))
+
+    def test_safety(self):
+        self.refuses(
+            ("level below a hazard", changed((("safety", "level"), "none")),
+             "below the low hazard at"),
+            ("no safety section", changed((("safety",), None)),
+             "is null, but the project has steps"))
+
+    def test_firmware(self):
+        library = fixture()["firmware"]["libraries"][0]
+        self.refuses(
+            ("unknown board", changed((("firmware", "board"), "U9")),
+             "names no bom line; the firmware runs on a board"),
+            ("not a board", changed((("firmware", "board"), "U2")),
+             "which is not a board (a boards/ part)"),
+            ("library twice", changed((("firmware", "libraries"), [
+                library, dict(library, name=library["name"].lower())])),
+             "more than once (ignoring case)"))
+
+    def test_a_file_that_cannot_be_read_is_refused_without_a_crash(self):
+        head = '{"schema_version": 1, "name": '
+        self.refuses(
+            ("array", "[1, 2]", "not an object"),
+            ("not UTF-8", b'{"schema_version": 1, "name": "\xff"}', "is not UTF-8 text"),
+            ("cut short", '{"schema_version": 1,', "invalid JSON"),
+            ("deep arrays", head + "[" * 50_000 + "]" * 50_000 + "}", "nests"),
+            ("deep objects", head + '{"a": ' * 50_000 + "1" + "}" * 50_000 + "}", "nests"),
+            ("parsed, then too deep", head + "[" * 100 + "]" * 100 + "}",
+             "nests more than 32 levels deep"))
+
+
+class SchemaTests(unittest.TestCase):
+    def test_the_version_1_schema_file_is_generated_from_the_validator(self):
+        on_disk = (ROOT / "schema" / "project.v1.schema.json").read_bytes().decode("utf-8")
+        self.assertTrue(on_disk == validate.schema_v1_text(),
+                        "schema/project.v1.schema.json is out of date with the tables in "
+                        "scripts/validate.py: run python scripts/validate.py --write-v1-schema")
+
+    def test_the_version_0_schema_still_names_version_0(self):
+        schema = json.loads((ROOT / "schema" / "project.schema.json").read_text(encoding="utf-8"))
+        self.assertEqual(schema["$id"], "openbuildcore/project.schema.json")
+        self.assertEqual(schema["properties"]["schema_version"], {"const": 0})
+
+    def test_no_schema_reuses_the_obc_project_identifier(self):
+        # obc-project already names OBCSlicer's 3MF project record (studio
+        # plan, section 7).
+        for path in sorted((ROOT / "schema").glob("*.json")):
+            with self.subTest(schema=path.name):
+                identifier = json.loads(path.read_text(encoding="utf-8"))["$id"]
+                self.assertNotIn("obc-project", identifier)
+
+
+if __name__ == "__main__":
+    unittest.main()

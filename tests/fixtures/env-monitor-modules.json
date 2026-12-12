@@ -1,0 +1,172 @@
+{
+  "schema_version": 1,
+  "id": "env-monitor-modules",
+  "name": "Environment monitor from modules",
+  "description": "TEST FIXTURE for schema version 1, shaped like the studio plan's env-monitor-modules illustration (section 7, C1). Part ids, the case model and the core are placeholders; the real project arrives with A2 in data/projects/.",
+  "rung": 1,
+  "trust": "catalogue",
+  "difficulty": "beginner",
+  "policy_categories": null,
+  "requires": [
+    {"part_id": "boards/placeholder-development-board", "qty": 1},
+    {"part_id": "electronic/placeholder-climate-sensor-breakout", "qty": 1},
+    {"part_id": "electronic/placeholder-four-way-lead", "qty": 1},
+    {
+      "make": "placeholder-case",
+      "size_mm": {"x": 70, "y": 45, "z": 25},
+      "material": "petg",
+      "min_feature_mm": 0.8,
+      "qty": 1
+    }
+  ],
+  "related_designs": null,
+  "provenance": null,
+  "bom": [
+    {
+      "ref": "U1",
+      "part_id": "boards/placeholder-development-board",
+      "qty": 1,
+      "role": "controller",
+      "alternates": null,
+      "distributor_hints": null,
+      "optional": false
+    },
+    {
+      "ref": "U2",
+      "part_id": "electronic/placeholder-climate-sensor-breakout",
+      "qty": 1,
+      "role": "sensor",
+      "alternates": ["electronic/placeholder-pin-compatible-breakout"],
+      "distributor_hints": [
+        {
+          "source": "placeholder-distributor",
+          "kind": "maker-part-number",
+          "value": "PLACEHOLDER-123",
+          "checked_on": "2026-12-11",
+          "region": null,
+          "lead_time_days": null
+        }
+      ],
+      "optional": false
+    },
+    {
+      "ref": "W1",
+      "part_id": "electronic/placeholder-four-way-lead",
+      "qty": 1,
+      "role": "lead",
+      "alternates": null,
+      "distributor_hints": null,
+      "optional": false
+    },
+    {
+      "ref": "U3",
+      "part_id": "electronic/placeholder-display",
+      "qty": 1,
+      "role": "display",
+      "alternates": null,
+      "distributor_hints": null,
+      "optional": true
+    }
+  ],
+  "printed_parts": [
+    {
+      "ref": "CASE",
+      "model": "placeholder-case-model",
+      "params": {"board": "U1", "module": "U2"},
+      "file": null,
+      "material": "petg",
+      "fit_critical": ["board-pocket", "usb-opening"]
+    }
+  ],
+  "tools": ["usb-power-meter", "multimeter", "known-good-usb-cable"],
+  "skills": ["plug-connectors", "read-a-multimeter"],
+  "wiring": [
+    {"net": "3V3", "from": "U1.3V3", "to": "U2.VIN"},
+    {"net": "GND", "from": "U1.GND", "to": "U2.GND"},
+    {"net": "SDA", "from": "U1.SDA", "to": "U2.SDA"},
+    {"net": "SCL", "from": "U1.SCL", "to": "U2.SCL"},
+    {"net": "3V3", "from": "U1.3V3", "to": "U3.VCC"},
+    {"net": "GND", "from": "U1.GND", "to": "U3.GND"},
+    {"net": "SDA", "from": "U1.SDA", "to": "U3.SDA"},
+    {"net": "SCL", "from": "U1.SCL", "to": "U3.SCL"}
+  ],
+  "steps": [
+    {
+      "n": 1,
+      "text": "Lay out the board and the sensor breakout, and check that both are here.",
+      "parts": ["U1", "U2"],
+      "tools": null,
+      "pictures": null,
+      "check": {"kind": "presence", "against": null, "pass": "user-confirms"},
+      "hazards": [],
+      "reading": null
+    },
+    {
+      "n": 2,
+      "text": "Plug the four-way lead into the board's sensor socket until it clicks.",
+      "parts": ["U1", "W1"],
+      "tools": null,
+      "pictures": null,
+      "check": {"kind": "seating", "against": null, "pass": "user-confirms"},
+      "hazards": [],
+      "reading": null
+    },
+    {
+      "n": 3,
+      "text": "Plug the sensor onto the four-way lead, label side up.",
+      "parts": ["U2", "W1"],
+      "tools": null,
+      "pictures": [
+        {
+          "path": "pictures/step-3-sensor-orientation.jpg",
+          "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        }
+      ],
+      "check": {"kind": "orientation", "against": "reference-picture", "pass": "user-confirms"},
+      "hazards": [],
+      "reading": null
+    },
+    {
+      "n": 4,
+      "text": "Power the board from USB through the power meter and read the current it draws.",
+      "parts": null,
+      "tools": ["usb-power-meter", "known-good-usb-cable"],
+      "pictures": null,
+      "check": {"kind": "reading", "against": null, "pass": "in-range"},
+      "hazards": [{"kind": "electrical", "level": "low"}],
+      "reading": {"quantity": "current", "unit": "mA", "min": 20, "max": 120}
+    },
+    {
+      "n": 5,
+      "text": "Seat the board in the printed case.",
+      "parts": ["U1", "CASE"],
+      "tools": null,
+      "pictures": null,
+      "check": {"kind": "seating", "against": null, "pass": "user-confirms"},
+      "hazards": [],
+      "reading": null
+    }
+  ],
+  "firmware": {
+    "source": null,
+    "framework": "arduino",
+    "board": "U1",
+    "sketch": "firmware/env_monitor_modules",
+    "core": {"name": "placeholder:avr", "version": "1.8.6"},
+    "libraries": [{"name": "Placeholder Climate Sensor", "version": "2.0.1"}],
+    "secrets": null,
+    "flash_method": "usb-serial",
+    "tests": [
+      {"kind": "boot-banner", "expect": "env-monitor-modules ready"},
+      {"kind": "bus-scan", "expect": "the sensor answers on the I2C bus"},
+      {"kind": "reading", "expect": "temperature and humidity print every 10 seconds"}
+    ]
+  },
+  "power": {"supply": "usb", "voltage_v": 5, "current_ma": {"min": 20, "max": 120}},
+  "safety": {"level": "low", "hazards": [{"kind": "electrical", "level": "low"}]},
+  "deploy": {
+    "mounting": "Stand the case on a shelf, out of direct sun and away from anything warm.",
+    "soak_hours": 24,
+    "reference_check": "After the soak, compare the reading with a thermometer you trust."
+  }
+}
