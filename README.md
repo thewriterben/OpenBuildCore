@@ -2,7 +2,7 @@
 
 Tell it what you own. It tells you what you can build, and exactly what you're missing.
 
-**Status:** pre-alpha. The matcher works, machines are modelled, and the project catalogue is eight entries deep.
+**Status:** pre-alpha. The matcher works, machines are modelled, and the project catalogue is nine entries deep.
 
 ## Try it
 

@@ -26,6 +26,12 @@ import validate  # noqa: E402
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "env-monitor-modules.json"
 SHA = "0" * 64
+# The projects data/projects held before version 1 existed. They are not
+# rewritten: a version 0 file stays a version 0 file (ADR-0008).
+SHIPPED_AS_VERSION_0 = {
+    "bird-feeder-cam", "camera-trap", "desk-air-quality", "env-monitor",
+    "lora-relay", "macro-keypad", "soil-moisture-nodes", "two-node-mesh",
+}
 
 # A stand-in registry. The fixture's parts are placeholders, so it is checked
 # against their ids rather than against the shipped registry.
@@ -132,16 +138,27 @@ class VersionSwitchTests(_Case):
         self.assertRefused(self.check(changed((("schema_version",), DELETE))),
                            "missing required field 'schema_version'")
 
-    def test_the_shipped_projects_reach_the_version_0_rules(self):
+    def test_the_shipped_projects_reach_the_rules_of_their_version(self):
         # The full check against the registry is CI's validate step. This one
-        # needs no registry: it asks only which rules each file reaches.
+        # needs no registry: it asks only which rules each file reaches. The
+        # eight projects that shipped before version 1 stay version 0 files;
+        # every later one (env-monitor-modules is the first, studio plan row
+        # A2) is version 1. With an empty registry a version 1 file's parts
+        # are all unknown, and only the version 1 rules look at the bom.
         projects = sorted((ROOT / "data" / "projects").glob("*.json"))
-        self.assertGreaterEqual(len(projects), 8)
+        self.assertLessEqual(SHIPPED_AS_VERSION_0, {path.stem for path in projects})
+        self.assertIn("env-monitor-modules", {path.stem for path in projects})
         for path in projects:
             with self.subTest(project=path.name):
-                self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["schema_version"], 0)
+                version = json.loads(path.read_text(encoding="utf-8"))["schema_version"]
                 errors = validate.check_project(path, set(), set())
                 self.assertEqual([e for e in errors if "version" in e], [])
+                if path.stem in SHIPPED_AS_VERSION_0:
+                    self.assertEqual(version, 0)
+                    self.assertEqual([e for e in errors if ": bom[" in e], [])
+                else:
+                    self.assertEqual(version, 1)
+                    self.assertTrue(any(": bom[" in e for e in errors), errors)
 
     def test_an_unknown_version_fails_loudly_and_names_the_version(self):
         for version in (2, 7, -1, 10**30):

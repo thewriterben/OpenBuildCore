@@ -1,0 +1,168 @@
+{
+  "schema_version": 1,
+  "id": "env-monitor-modules",
+  "name": "Environment monitor from modules",
+  "description": "A development board reads temperature, humidity and pressure from a plug-in sensor breakout over a four-way lead, with an optional small display on the same lead. Nothing is soldered. The firmware and the printed case are not part of this entry yet: they arrive with studio plan items A7 and A5.",
+  "rung": 1,
+  "trust": "catalogue",
+  "difficulty": "beginner",
+  "policy_categories": null,
+  "requires": [
+    {"part_id": "boards/adafruit-qtpy-esp32s3", "qty": 1},
+    {"part_id": "electronic/adafruit-2652-bme280-stemma-qt", "qty": 1},
+    {"part_id": "electronic/lead-jst-sh-1.0-4pin", "qty": 1}
+  ],
+  "related_designs": null,
+  "provenance": null,
+  "bom": [
+    {
+      "ref": "U1",
+      "part_id": "boards/adafruit-qtpy-esp32s3",
+      "qty": 1,
+      "role": "controller",
+      "alternates": null,
+      "distributor_hints": null,
+      "optional": false
+    },
+    {
+      "ref": "U2",
+      "part_id": "electronic/adafruit-2652-bme280-stemma-qt",
+      "qty": 1,
+      "role": "sensor",
+      "alternates": ["electronic/sparkfun-15440-bme280-qwiic"],
+      "distributor_hints": [
+        {
+          "source": "adafruit",
+          "kind": "maker-part-number",
+          "value": "2652",
+          "checked_on": "2026-12-13",
+          "region": null,
+          "lead_time_days": null
+        }
+      ],
+      "optional": false
+    },
+    {
+      "ref": "W1",
+      "part_id": "electronic/lead-jst-sh-1.0-4pin",
+      "qty": 1,
+      "role": "lead",
+      "alternates": null,
+      "distributor_hints": [
+        {
+          "source": "adafruit",
+          "kind": "maker-part-number",
+          "value": "4210",
+          "checked_on": "2026-12-13",
+          "region": null,
+          "lead_time_days": null
+        },
+        {
+          "source": "sparkfun",
+          "kind": "listing-name",
+          "value": "Qwiic Cable - 100mm",
+          "checked_on": "2026-12-13",
+          "region": null,
+          "lead_time_days": null
+        }
+      ],
+      "optional": false
+    },
+    {
+      "ref": "U3",
+      "part_id": "electronic/adafruit-326-oled-128x64-stemma-qt",
+      "qty": 1,
+      "role": "display",
+      "alternates": ["electronic/sparkfun-23453-oled-128x64-qwiic"],
+      "distributor_hints": [
+        {
+          "source": "adafruit",
+          "kind": "maker-part-number",
+          "value": "326",
+          "checked_on": "2026-12-13",
+          "region": null,
+          "lead_time_days": null
+        }
+      ],
+      "optional": true
+    },
+    {
+      "ref": "W2",
+      "part_id": "electronic/lead-jst-sh-1.0-4pin",
+      "qty": 1,
+      "role": "display-lead",
+      "alternates": null,
+      "distributor_hints": null,
+      "optional": true
+    }
+  ],
+  "printed_parts": null,
+  "tools": ["usb-data-cable"],
+  "skills": ["plug-connectors"],
+  "wiring": [
+    {"net": "3V3", "from": "U1.3V3", "to": "U2.VIN"},
+    {"net": "GND", "from": "U1.GND", "to": "U2.GND"},
+    {"net": "SDA1", "from": "U1.SDA1", "to": "U2.SDI"},
+    {"net": "SCL1", "from": "U1.SCL1", "to": "U2.SCK"},
+    {"net": "3V3", "from": "U1.3V3", "to": "U3.VIN"},
+    {"net": "GND", "from": "U1.GND", "to": "U3.GND"},
+    {"net": "SDA1", "from": "U1.SDA1", "to": "U3.Data"},
+    {"net": "SCL1", "from": "U1.SCL1", "to": "U3.Clk"}
+  ],
+  "steps": [
+    {
+      "n": 1,
+      "text": "Lay out the board, the sensor breakout and one four-way lead, and check that all three are here.",
+      "parts": ["U1", "U2", "W1"],
+      "tools": null,
+      "pictures": null,
+      "check": {"kind": "presence", "against": null, "pass": "user-confirms"},
+      "hazards": [],
+      "reading": null
+    },
+    {
+      "n": 2,
+      "text": "Plug one end of the four-way lead into the four-way socket on the board, pressing gently until it is fully in. Do not force it: if it will not go in, turn the plug over.",
+      "parts": ["U1", "W1"],
+      "tools": null,
+      "pictures": null,
+      "check": {"kind": "seating", "against": null, "pass": "user-confirms"},
+      "hazards": [],
+      "reading": null
+    },
+    {
+      "n": 3,
+      "text": "Plug the other end of the lead into either of the two four-way sockets on the sensor breakout. The two sockets are wired together, so either one works.",
+      "parts": ["U2", "W1"],
+      "tools": null,
+      "pictures": null,
+      "check": {"kind": "seating", "against": null, "pass": "user-confirms"},
+      "hazards": [],
+      "reading": null
+    },
+    {
+      "n": 4,
+      "text": "If you have the display, plug a second four-way lead into the free socket on the sensor breakout and its other end into either socket on the display. Without the display, skip this step.",
+      "parts": ["U2", "W2", "U3"],
+      "tools": null,
+      "pictures": null,
+      "check": {"kind": "seating", "against": null, "pass": "user-confirms"},
+      "hazards": [],
+      "reading": null
+    },
+    {
+      "n": 5,
+      "text": "Connect the board to a computer with a USB cable that carries data, not a charge-only cable.",
+      "parts": ["U1"],
+      "tools": ["usb-data-cable"],
+      "pictures": null,
+      "check": {"kind": "seating", "against": null, "pass": "user-confirms"},
+      "hazards": [{"kind": "electrical", "level": "low"}],
+      "reading": null
+    }
+  ],
+  "firmware": null,
+  "power": null,
+  "safety": {"level": "low", "hazards": [{"kind": "electrical", "level": "low"}]},
+  "deploy": null
+}
