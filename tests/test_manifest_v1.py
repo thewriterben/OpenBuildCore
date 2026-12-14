@@ -144,21 +144,31 @@ class VersionSwitchTests(_Case):
         # eight projects that shipped before version 1 stay version 0 files;
         # every later one (env-monitor-modules is the first, studio plan row
         # A2) is version 1. With an empty registry a version 1 file's parts
-        # are all unknown, and only the version 1 rules look at the bom.
+        # are all unknown, and only the version 1 rules look at the bom. A
+        # version 1 project with no bom (webcam-stand) has no parts to be
+        # unknown, so it is asked the other thing only version 1 does: a copy
+        # with one field nothing defines is refused as a closed object.
         projects = sorted((ROOT / "data" / "projects").glob("*.json"))
         self.assertLessEqual(SHIPPED_AS_VERSION_0, {path.stem for path in projects})
-        self.assertIn("env-monitor-modules", {path.stem for path in projects})
+        self.assertLessEqual({"env-monitor-modules", "webcam-stand"},
+                             {path.stem for path in projects})
         for path in projects:
             with self.subTest(project=path.name):
-                version = json.loads(path.read_text(encoding="utf-8"))["schema_version"]
+                document = json.loads(path.read_text(encoding="utf-8"))
+                version = document["schema_version"]
                 errors = validate.check_project(path, set(), set())
                 self.assertEqual([e for e in errors if "version" in e], [])
                 if path.stem in SHIPPED_AS_VERSION_0:
                     self.assertEqual(version, 0)
                     self.assertEqual([e for e in errors if ": bom[" in e], [])
-                else:
+                elif document["bom"] is not None:
                     self.assertEqual(version, 1)
                     self.assertTrue(any(": bom[" in e for e in errors), errors)
+                else:
+                    self.assertEqual(version, 1)
+                    self.assertAccepted(errors)
+                    self.assertRefused(self.check(dict(document, colour="red"), name=path.stem),
+                                       'unknown field "colour"', "version 1 objects are closed")
 
     def test_an_unknown_version_fails_loudly_and_names_the_version(self):
         for version in (2, 7, -1, 10**30):
@@ -471,6 +481,60 @@ class StructureTests(_Case):
                                          (("printed_parts", 0, "file"),
                                           {"path": "models/case.stl", "sha256": SHA})),
              "parameters belong to a generated model"))
+
+    def test_a_generated_model_is_named_by_its_opendesigncore_id(self):
+        # ADR-0010: the field holds the id as OpenDesignCore's list_models
+        # returns it, name/version, so the two strings are compared whole.
+        for model in ("webcam-stand/0.1", "camera-mount/0.3", "a/0.0", "case/12.345"):
+            with self.subTest(accepted=model):
+                self.assertAccepted(self.check(changed((("printed_parts", 0, "model"), model))))
+        # The first is the form ADR-0010 ruled out: a name that leaves the
+        # version to be guessed. The rest are near misses of the id.
+        self.refuses(*(
+            (label, changed((("printed_parts", 0, "model"), model)),
+             ": printed_parts[0].model: ", "does not match the model_id pattern")
+            for label, model in (
+                ("a name without a version", "webcam-stand"),
+                ("a name and a slash", "webcam-stand/"),
+                ("a version without a name", "/0.1"),
+                ("one number", "webcam-stand/1"),
+                ("three numbers", "webcam-stand/0.1.2"),
+                ("a leading zero in the minor number", "webcam-stand/0.01"),
+                ("a leading zero in the major number", "webcam-stand/01.1"),
+                ("a number too long to be a version", "webcam-stand/0.1234567"),
+                ("a v before the version", "webcam-stand/v0.1"),
+                ("another separator", "webcam-stand@0.1"),
+                ("upper case", "Webcam-Stand/0.1"),
+                ("a second slash", "webcam-stand/0.1/extra"),
+                ("a climb", "../webcam-stand/0.1"),
+                ("a space at the end", "webcam-stand/0.1 "))))
+
+    def test_the_slash_belongs_to_the_model_field_alone(self):
+        # Widening one field must not widen the token the others share.
+        self.refuses(*(
+            (location(path), changed((path, "webcam-stand/0.1")), f": {location(path)}: ",
+             "does not match the id pattern")
+            for path in (("id",), ("tools", 0), ("skills", 0), ("requires", 3, "make"),
+                         ("requires", 3, "material"), ("printed_parts", 0, "material"),
+                         ("printed_parts", 0, "fit_critical", 0))))
+
+    def test_the_webcam_stand_is_accepted_as_shipped(self):
+        # Studio plan row A2's second project. It cites no part, so it is
+        # complete against an empty registry. It names the model and the one
+        # fit, and holds no parameters: the webcam's measurements are inputs
+        # to the model run, not part of the catalogue entry.
+        path = ROOT / "data" / "projects" / "webcam-stand.json"
+        self.assertAccepted(validate.check_project(path, set(), set()))
+        stand = json.loads(path.read_text(encoding="utf-8"))
+        self.assertIsNone(stand["bom"])
+        self.assertIsNone(stand["wiring"])
+        self.assertIsNone(stand["firmware"])
+        self.assertEqual([line.get("make") for line in stand["requires"]], ["webcam-stand"])
+        (part,) = stand["printed_parts"]
+        self.assertEqual(part["model"], "webcam-stand/0.1")
+        self.assertIsNone(part["params"])
+        self.assertIsNone(part["file"])
+        self.assertEqual(part["fit_critical"], ["clip-notch"])
 
     def test_wiring(self):
         def wired(wire):

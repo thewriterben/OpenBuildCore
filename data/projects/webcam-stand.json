@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "id": "webcam-stand",
+  "name": "Webcam stand",
+  "description": "A printed stand for a webcam that has a monitor clip. The stand is a base with a rail on it, and the webcam's own clip closes on the rail as it would on the top edge of a screen, with a cheek each side to stop it sliding. There are no electronics and nothing is bought. The stand is generated for one webcam: the clip is measured on the real webcam and those figures are given to the model when it runs, so this entry holds no webcam measurements and no size of the finished part. Printing it and recording the fit arrive with studio plan item A5.",
+  "rung": 1,
+  "trust": "catalogue",
+  "difficulty": "beginner",
+  "policy_categories": null,
+  "requires": [
+    {
+      "make": "webcam-stand",
+      "qty": 1,
+      "size_mm": {"x": 150, "y": 150, "z": 200},
+      "material": "pla",
+      "note": "The size is a limit this project sets, not the size of the stand: the largest box a stand built from this entry may fill, so that it can be compared with a printer's build volume before a webcam is measured. The real size is reported by the model run for the measured webcam. Nothing checks a run against this limit yet."
+    }
+  ],
+  "related_designs": null,
+  "provenance": null,
+  "bom": null,
+  "printed_parts": [
+    {
+      "ref": "STAND",
+      "model": "webcam-stand/0.1",
+      "params": null,
+      "file": null,
+      "material": "pla",
+      "fit_critical": ["clip-notch"]
+    }
+  ],
+  "tools": ["calipers"],
+  "skills": ["measure-with-calipers"],
+  "wiring": null,
+  "steps": [
+    {
+      "n": 1,
+      "text": "Put the printed stand on a flat surface, base down, and check that it is here and does not rock.",
+      "parts": ["STAND"],
+      "tools": null,
+      "pictures": null,
+      "check": {"kind": "presence", "against": null, "pass": "user-confirms"},
+      "hazards": [],
+      "reading": null
+    },
+    {
+      "n": 2,
+      "text": "Open the webcam's clip and close it on the rail, the flat edge at the bottom of the notch in the top of the stand, between the two cheeks. The clip should go in without being forced, grip the rail, and not slide sideways.",
+      "parts": ["STAND"],
+      "tools": null,
+      "pictures": null,
+      "check": {"kind": "seating", "against": null, "pass": "user-confirms"},
+      "hazards": [],
+      "reading": null
+    }
+  ],
+  "firmware": null,
+  "power": null,
+  "safety": {"level": "none", "hazards": []},
+  "deploy": null
+}

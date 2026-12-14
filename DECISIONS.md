@@ -197,3 +197,30 @@ Still open: the plan's C1 asks for category ids to be checked "against ProjectBI
 The inventory schema is unchanged. A spool is a registry record held by `part_id` and `qty` like any part, entered by hand until the bench catalogue exists (J1), and its `qty` counts spools, not grams.
 
 The JSON only gains keys: `filament` and `optional` on a result, `alternates` on a requirement that has some, `filament` in `shopping-list --json`, and `schema_version` in `list_projects`. No key changes meaning. The refusal check on lists (studio plan, T17) is not part of this change, and its tests remain open.
+
+---
+
+## ADR-0010 — A printed part names its model by the OpenDesignCore id, name/version, and version 1 is amended in place for it
+
+**Date:** 2026-12-13
+**Status:** accepted
+
+**Context.** Row A2 of OBC Master's electronics design studio plan (`docs/electronics-design-studio/PLAN.md`, section 19.2) asks for two pre-designed projects. The second is the webcam stand, the first project whose printed part is generated: OpenDesignCore builds it as the model `webcam-stand/0.1` (plan row A9). Version 1 (ADR-0008) gave `printed_parts[].model` the `id` token, lowercase letters, digits and hyphens, so it could not hold that string. OpenDesignCore names every model `name/version` (`camera-mount/0.3`, `calibration-block/0.2`), and that whole string is what its `list_models` returns. A manifest holding only `webcam-stand` would leave the version to whoever reads it: a later `webcam-stand/0.2` with other inputs would be picked up by a manifest written and checked against 0.1, and a fit record could not say which model it was a record of.
+
+Three forms were put to Benji on 2026-12-13: one field holding the id as OpenDesignCore writes it; two fields, a name and a version; and the bare name with the version left to the reader. He chose the first.
+
+**Decision.**
+
+- **`model` holds the OpenDesignCore id, whole.** A new token, `model_id`: the `id` token, one slash, and a version of two numbers with no leading zeros (`webcam-stand/0.1`). The field is compared as one string with what `list_models` returns, with nothing split or joined on the way. A name without a version is refused, and so is every near miss: one number, three numbers, a `v`, another separator, upper case, a second slash.
+- **The shape is read from the ids OpenDesignCore has today.** Every model id on its main branch is a lowercase hyphenated name, a slash and two numbers. OpenDesignCore states no grammar for them. If it issues an id outside this shape, the token is widened here, in a change of its own.
+- **Only this field takes the slash.** `id` is unchanged, so a material, a tool, a `make` name and a fit-critical feature still refuse it. `/` and `.` were never shell metacharacters (SEC-12), and the token admits no `..` and no path of more than one slash, so a model id cannot be read as a path that climbs.
+- **The id is checked for shape only.** The validator does not ask OpenDesignCore whether the model exists, for the reason ADR-0007 gave for category ids: a copy of another repository's list goes stale, and CI here checks out OpenPartsCore, not OpenDesignCore. Whatever runs the model finds out, and refuses by name.
+- **Version 1 is amended, not followed by a version 2.** ADR-0008 says a new field needs a new schema version, and this is not a new field: it is the pattern of one that no file could use. When this was decided no manifest in any repository had a `model` that was not null. `env-monitor-modules` writes `printed_parts: null`; the only value was the placeholder in `tests/fixtures/env-monitor-modules.json`, changed here to `placeholder-case-model/0.1`. Nothing reads the field yet: the advisor reads a printed part's `material` and no more (ADR-0009). A version 2 would have left version 1 with a field that can name no model, and every reader with two versions to carry for a difference no file shows. The next change to a field that files already use is a version 2.
+- **A generated part's `size_mm` is a limit.** `requires` needs a line, and for the stand the only honest one is `make`, which needs a size. The stand's size follows from the webcam it is generated for, so the manifest cannot know it. ADR-0006 already reads `size_mm` as intent declared before there is a design, with the real dimensions coming from OpenDesignCore's provenance. For a generated part the intent is an envelope: the largest box a part built from this entry may fill, 150 x 150 x 200 mm for the stand, and the line's note says so. Benji chose this over a nominal size on 2026-12-13.
+- **Measurements are inputs to a run, not part of the entry.** The stand's `params` is null. The webcam's clip is measured when the model is run, and those figures belong to that run and to the fit record (plan row A5), so one catalogue entry serves any webcam with a clip.
+
+**Consequences.** Moving a project to a new model version is an edit to its manifest that review sees, which is the point. A manifest can name a model that does not exist and still validate.
+
+Nothing checks a run against the limit: a stand generated larger than 150 x 150 x 200 mm is not refused anywhere yet. The advisor judges the limit against the machines, so its "can make it" for a generated part means the largest allowed part fits, and the real part is checked after the run, from its provenance, as ADR-0006 describes.
+
+Measuring the clip has no step of its own. A step ends in a check, and no check kind fits "measure this and give the figures to the model"; the stand's description, tools and skills say it instead. Plan row A5's case model for `env-monitor-modules` inherits the id form, and will show whether a measuring step is needed.

@@ -71,7 +71,7 @@
   "printed_parts": [
     {
       "ref": "CASE",
-      "model": "placeholder-case-model",
+      "model": "placeholder-case-model/0.1",
       "params": {"board": "U1", "module": "U2"},
       "file": null,
       "material": "petg",

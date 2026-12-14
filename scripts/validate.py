@@ -253,6 +253,10 @@ _KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 # Each pattern is matched whole; the schema file writes it between ^ and $.
 V1_PATTERNS = {
     "id": r"[a-z0-9][a-z0-9-]{0,63}",
+    # An OpenDesignCore model, spelled as that repository spells it: the name,
+    # one slash, and a two-number version with no leading zero, so the string
+    # is compared whole with what `list_models` returns (ADR-0010).
+    "model_id": r"[a-z0-9][a-z0-9-]{0,63}/(?:0|[1-9][0-9]{0,5})\.(?:0|[1-9][0-9]{0,5})",
     "part_id": r"(?:boards|electronic|mechanical|material)/[a-z0-9][a-z0-9._-]{0,63}",
     "capability": r"[a-z0-9][a-z0-9_]{0,63}",
     "name": r"[A-Za-z0-9](?:[A-Za-z0-9 ,.+_-]{0,78}[A-Za-z0-9.])?",
@@ -368,7 +372,7 @@ V1_OBJECTS = {
     },
     "printed_part": {
         "ref": ("ref", False),
-        "model": ("id", True),
+        "model": ("model_id", True),
         "params": ("params", True),
         "file": ("printed_file", True),
         "material": ("id", True),
@@ -496,7 +500,10 @@ V1_RULES_BEYOND_SCHEMA = (
     "Refs are unique across bom and printed_parts. Bom part ids and alternates "
     "resolve; an alternate is not its own line's part and does not repeat; a "
     "maker-part-number hint's value matches the part_number pattern.",
-    "A printed part has exactly one of model and file, and params only with a model.",
+    "A printed part has exactly one of model and file, and params only with a model. "
+    "A model is named by its OpenDesignCore id, name/version, and a name without a "
+    "version is refused; the id is checked for shape only, not against OpenDesignCore "
+    "(ADR-0010).",
     "A wire's ends are pins of bom parts and differ; no wire repeats; a pin is on one net.",
     "Steps are numbered from 1 in order; their parts are refs and their tools are in "
     "tools; a reading check has a reading and passes in-range, and any other check "
