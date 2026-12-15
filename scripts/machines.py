@@ -11,7 +11,9 @@ can-print answers four questions per machine, each deterministic:
 
 * Fit - does the part fit the build envelope, in any axis-aligned orientation?
   A part that fails flat may fit stood on end, so all six permutations are
-  tried and the one that works is named.
+  tried and the one that works is named. A part that fits in none is still
+  refused, and is told how many pieces it would be cut into: a count, with no
+  cut positions and nothing added for joints.
 * Material - can the machine actually run it? Declared per machine.
 * Feature size - is the smallest declared feature above the machine's floor
   (an explicit min_feature_mm, else the nozzle diameter)?
@@ -38,6 +40,7 @@ import json
 import math
 import sys
 from datetime import date
+from fractions import Fraction
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -82,6 +85,66 @@ def describe_orientation(permutation: tuple, part_mm: tuple) -> str:
         for dst, src in enumerate(permutation)
     )
     return f"rotated ({mapping})"
+
+
+SPLIT_ASSUMES = (
+    "a count, not a cut plan: straight cuts on a grid, every piece printed in "
+    "the same orientation, nothing added for joints. Where the cuts go, and "
+    "whether the part may be cut at all, is the design's question."
+)
+
+
+def pieces_along(size_mm: float, limit_mm: float) -> int:
+    """Whole pieces no longer than `limit_mm` that a length `size_mm` cuts into.
+
+    Counted on the decimal each number was written as, not on its binary
+    float: 2.1 / 0.7 is 3.0000000000000004 as floats, and rounding that up
+    says four pieces where there are three.
+    """
+    return max(1, math.ceil(Fraction(str(size_mm)) / Fraction(str(limit_mm))))
+
+
+def split_cuts(part_mm: tuple, envelope: dict) -> tuple:
+    """How many pieces a part that fits in no orientation would be cut into.
+
+    Returns (permutation, cuts). `permutation` is the orientation the count is
+    made in, in fit_orientation's form: permutation[axis] is the index of the
+    part dimension laid along that bed axis. `cuts` is three whole numbers,
+    the pieces along bed x, y and z; their product is the piece count.
+
+    The orientation is the one of the six that needs the fewest pieces.
+    """
+    limits = (envelope["x"], envelope["y"], envelope["z"])
+    best = None
+    for permutation in itertools.permutations(range(3)):
+        cuts = tuple(
+            pieces_along(part_mm[permutation[axis]], limits[axis])
+            for axis in range(3)
+        )
+        # Strictly fewer, so a tie keeps the earlier orientation and "as
+        # modelled", which permutations() yields first, wins one.
+        if best is None or math.prod(cuts) < math.prod(best[1]):
+            best = (permutation, cuts)
+    return best
+
+
+def splitting(part_mm: tuple, envelope: dict, fits: bool) -> dict:
+    """The splitting answer of can-print (ADR-0011).
+
+    A part that fits needs no split, and says so. One that fits in no
+    orientation gets a piece count and what that count assumes. It is never a
+    reason to call the part printable: the blocker stays.
+    """
+    if fits:
+        return {"needed": False, "pieces": 1}
+    permutation, cuts = split_cuts(part_mm, envelope)
+    return {
+        "needed": True,
+        "pieces": math.prod(cuts),
+        "cuts": dict(zip(AXIS_NAMES, cuts)),
+        "orientation": describe_orientation(permutation, part_mm),
+        "assumes": SPLIT_ASSUMES,
+    }
 
 
 def feature_floor_mm(machine: dict) -> float | None:
@@ -163,6 +226,7 @@ def evaluate(machine: dict, part_mm: tuple, material: str | None,
         "can_print": not blockers,
         "blockers": blockers,
         "notes": notes,
+        "splitting": splitting(part_mm, machine["envelope_mm"], permutation is not None),
         "time": estimate_hours(machine, volume_mm3),
     }
 
@@ -441,6 +505,12 @@ def render_results(results: list) -> None:
             print(f"    ok   {note}")
         for blocker in result["blockers"]:
             print(f"    NO   {blocker}")
+        split = result["splitting"]
+        if split["needed"]:
+            cuts = split["cuts"]
+            print(f"    split {split['pieces']} piece(s): {cuts['x']} x {cuts['y']} x "
+                  f"{cuts['z']} along bed x, y, z, part {split['orientation']}")
+            print(f"          {split['assumes']}")
         time = result["time"]
         if time["known"]:
             print(f"    time ~{time['hours']:.1f} h - {time['caveat']}")

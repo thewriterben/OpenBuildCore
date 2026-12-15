@@ -208,6 +208,10 @@ def can_print(
     `size_mm` is the bounding box as "XxYxZ" in millimetres. Fit is tried in
     all six axis-aligned orientations and the one that works is named.
 
+    A part that fits in none is still refused. Its `splitting` entry says how
+    many pieces it would be cut into: a count, with no cut positions and
+    nothing added for joints, so it is not a way to print the part.
+
     A time estimate appears only when the machine carries a throughput its
     owner measured, and even then it is pre-slicing triage that a slicer
     supersedes. Machines without one answer "requires slicing" rather than

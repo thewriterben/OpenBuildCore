@@ -95,6 +95,24 @@ Fit is tried in all six axis-aligned orientations and the one that works is
 named — a part that fails flat often fits stood on end. `machines.py list`
 shows what you own.
 
+A part that fits in none of the six is still refused, and is told how many
+pieces it would be cut into:
+
+```
+python scripts/machines.py can-print --size 240x240x10 --material pla
+```
+
+```
+[CANNOT] Example Bench FDM  (example-bench-fdm)
+    NO   does not fit: part 240.0 x 240.0 x 10.0 mm vs envelope 220 x 220 x 250 mm, in any axis-aligned orientation
+    split 2 piece(s): 2 x 1 x 1 along bed x, y, z, part rotated (part x -> bed x, part z -> bed y, part y -> bed z)
+          a count, not a cut plan: straight cuts on a grid, every piece printed in the same orientation, nothing added for joints. Where the cuts go, and whether the part may be cut at all, is the design's question.
+```
+
+The count is made in the orientation that needs the fewest pieces: this plate
+is four pieces lying flat and two stood on edge. It is not a way to print the
+part, so the answer stays `CANNOT` (ADR-0011).
+
 ### What the printer measures true, and what fits
 
 ```
