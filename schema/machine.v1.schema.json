@@ -1,0 +1,639 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "openbuildcore/machine.v1.schema.json",
+  "title": "OpenBuildCore machine record, schema version 1",
+  "$comment": "Generated from the tables in scripts/validate.py by `python scripts/validate.py --write-machine-v1-schema`. Edit the tables, not this file (ADR-0011).",
+  "description": "One machine record, version 1 (ADR-0011): an entry of the machines list in a machines file. The file's own schema_version stays 0, and a version 0 record is described by machine.schema.json. What the fields mean: A field that is null says nothing was measured or nothing is known; it never means zero. In axis_calibration a key is present only when that axis, or a skew, was measured. skew.<plane>.angle_deg is the size of the angle by which that plane's two axes are off square, in degrees, measured with no correction applied; correction is null when nothing corrects it, and firmware_profile is the name the printer's firmware saved the correction under. fit is null when no fit has been measured on this machine. An entry is keyed by material, nozzle_diameter_mm, layer_height_mm and orientation, the plane the fitted cross-section was printed in (xy: a hole or a peg whose axis is vertical). outer_offset and inner_offset are the printed size minus the modelled size, in mm, across an outer feature (a peg, a width) and across an inner one (a hole, a slot). clearance.<grade>.value_mm is the gap per side, in mm, drawn in the model between two mating features that gave that grade of fit when printed; a negative value is an interference. valid_until is the last day a measurement is treated as valid. This schema is the shape. scripts/validate.py enforces it, and these rules beyond it: A date is a day on the calendar. A machine_id is used once in a file, and no key appears twice in one object. materials names nothing twice. min_layer_height_mm is not above max_layer_height_mm. axis_calibration, when it is not null, names at least one axis or a skew, and a skew names at least one plane. A fit entry's material is one of the machine's materials, its layer height lies within the machine's layer heights where the record gives both, and no two entries share material, nozzle, layer height and orientation. A fit entry measures at least one thing, and no measurement's valid_until is before its measured_on. The fit block holds no machine scale and no skew (axis_calibration owns those) and no material shrinkage (the material's own record owns that): each number has one owner. A measurement past its valid_until is not refused here: it is still a true record of what was measured. The reader decides, against a date it is given (scripts/machines.py, fit_lookup), and reports it as expired, never as valid.",
+  "$ref": "#/$defs/machine",
+  "$defs": {
+    "machine": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/version_one"
+        },
+        "machine_id": {
+          "$ref": "#/$defs/machine_id"
+        },
+        "make": {
+          "$ref": "#/$defs/short_text"
+        },
+        "model": {
+          "$ref": "#/$defs/short_text"
+        },
+        "process": {
+          "$ref": "#/$defs/process"
+        },
+        "driver": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/word"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tier": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/tier"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "envelope_mm": {
+          "$ref": "#/$defs/envelope"
+        },
+        "materials": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/word"
+          },
+          "minItems": 1
+        },
+        "constraints": {
+          "$ref": "#/$defs/constraints"
+        },
+        "axis_calibration": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/axis_calibration"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "measured_throughput": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/throughput"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fit": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/fit_entry"
+              },
+              "minItems": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source": {
+          "$ref": "#/$defs/source"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/note"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "machine_id",
+        "make",
+        "model",
+        "process",
+        "driver",
+        "tier",
+        "envelope_mm",
+        "materials",
+        "constraints",
+        "axis_calibration",
+        "measured_throughput",
+        "fit",
+        "source",
+        "note"
+      ]
+    },
+    "envelope": {
+      "type": "object",
+      "properties": {
+        "x": {
+          "$ref": "#/$defs/positive"
+        },
+        "y": {
+          "$ref": "#/$defs/positive"
+        },
+        "z": {
+          "$ref": "#/$defs/positive"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "x",
+        "y",
+        "z"
+      ]
+    },
+    "constraints": {
+      "type": "object",
+      "properties": {
+        "nozzle_diameter_mm": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/positive"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "min_feature_mm": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/positive"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "max_nozzle_temp_c": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "max_bed_temp_c": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "chamber_heated": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "chamber_max_usable_c": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "min_layer_height_mm": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/positive"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "max_layer_height_mm": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/positive"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "nozzle_type": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/word"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "nozzle_diameter_mm",
+        "min_feature_mm",
+        "max_nozzle_temp_c",
+        "max_bed_temp_c",
+        "chamber_heated",
+        "chamber_max_usable_c",
+        "min_layer_height_mm",
+        "max_layer_height_mm",
+        "nozzle_type"
+      ]
+    },
+    "axis_calibration": {
+      "type": "object",
+      "properties": {
+        "x": {
+          "$ref": "#/$defs/axis"
+        },
+        "y": {
+          "$ref": "#/$defs/axis"
+        },
+        "z": {
+          "$ref": "#/$defs/axis"
+        },
+        "skew": {
+          "$ref": "#/$defs/skew"
+        }
+      },
+      "additionalProperties": false
+    },
+    "axis": {
+      "type": "object",
+      "properties": {
+        "verified_on": {
+          "$ref": "#/$defs/date"
+        },
+        "residual_pct": {
+          "$ref": "#/$defs/number"
+        },
+        "how_measured": {
+          "$ref": "#/$defs/text"
+        },
+        "rotation_distance": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/positive"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "verified_on",
+        "residual_pct",
+        "how_measured",
+        "rotation_distance"
+      ]
+    },
+    "skew": {
+      "type": "object",
+      "properties": {
+        "xy": {
+          "$ref": "#/$defs/skew_plane"
+        },
+        "xz": {
+          "$ref": "#/$defs/skew_plane"
+        },
+        "yz": {
+          "$ref": "#/$defs/skew_plane"
+        }
+      },
+      "additionalProperties": false
+    },
+    "skew_plane": {
+      "type": "object",
+      "properties": {
+        "measured_on": {
+          "$ref": "#/$defs/date"
+        },
+        "angle_deg": {
+          "$ref": "#/$defs/nonnegative"
+        },
+        "how_measured": {
+          "$ref": "#/$defs/text"
+        },
+        "correction": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/skew_correction"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "measured_on",
+        "angle_deg",
+        "how_measured",
+        "correction"
+      ]
+    },
+    "skew_correction": {
+      "type": "object",
+      "properties": {
+        "firmware_profile": {
+          "$ref": "#/$defs/profile_name"
+        },
+        "how_applied": {
+          "$ref": "#/$defs/text"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "firmware_profile",
+        "how_applied"
+      ]
+    },
+    "throughput": {
+      "type": "object",
+      "properties": {
+        "cubic_mm_per_hour": {
+          "$ref": "#/$defs/positive"
+        },
+        "how_measured": {
+          "$ref": "#/$defs/text"
+        },
+        "measured_on": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/date"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "cubic_mm_per_hour",
+        "how_measured",
+        "measured_on"
+      ]
+    },
+    "fit_entry": {
+      "type": "object",
+      "properties": {
+        "material": {
+          "$ref": "#/$defs/word"
+        },
+        "nozzle_diameter_mm": {
+          "$ref": "#/$defs/positive"
+        },
+        "layer_height_mm": {
+          "$ref": "#/$defs/positive"
+        },
+        "orientation": {
+          "$ref": "#/$defs/plane"
+        },
+        "outer_offset": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/fit_measurement"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "inner_offset": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/fit_measurement"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "clearance": {
+          "$ref": "#/$defs/fit_clearance"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "material",
+        "nozzle_diameter_mm",
+        "layer_height_mm",
+        "orientation",
+        "outer_offset",
+        "inner_offset",
+        "clearance"
+      ]
+    },
+    "fit_clearance": {
+      "type": "object",
+      "properties": {
+        "press": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/fit_measurement"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "snug": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/fit_measurement"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sliding": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/fit_measurement"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "loose": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/fit_measurement"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "press",
+        "snug",
+        "sliding",
+        "loose"
+      ]
+    },
+    "fit_measurement": {
+      "type": "object",
+      "properties": {
+        "value_mm": {
+          "$ref": "#/$defs/number"
+        },
+        "how_measured": {
+          "$ref": "#/$defs/text"
+        },
+        "measured_on": {
+          "$ref": "#/$defs/date"
+        },
+        "valid_until": {
+          "$ref": "#/$defs/date"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "value_mm",
+        "how_measured",
+        "measured_on",
+        "valid_until"
+      ]
+    },
+    "source": {
+      "type": "object",
+      "properties": {
+        "citation": {
+          "$ref": "#/$defs/text"
+        },
+        "url": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/text"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "retrieved": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/date"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "note": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/text"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "citation",
+        "url",
+        "retrieved",
+        "note"
+      ]
+    },
+    "machine_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+    },
+    "word": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+    },
+    "profile_name": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
+    },
+    "date": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    },
+    "process": {
+      "enum": [
+        "fdm",
+        "sla",
+        "sls",
+        "cnc-mill",
+        "cnc-lathe",
+        "laser",
+        "sheet-metal",
+        "pcba"
+      ]
+    },
+    "plane": {
+      "enum": [
+        "xy",
+        "xz",
+        "yz"
+      ]
+    },
+    "short_text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200,
+      "pattern": "\\S"
+    },
+    "text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4000,
+      "pattern": "\\S"
+    },
+    "note": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 8000,
+      "pattern": "\\S"
+    },
+    "positive": {
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "nonnegative": {
+      "type": "number",
+      "minimum": 0
+    },
+    "number": {
+      "type": "number"
+    },
+    "boolean": {
+      "type": "boolean"
+    },
+    "tier": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 3
+    },
+    "version_one": {
+      "const": 1
+    }
+  }
+}

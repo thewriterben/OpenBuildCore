@@ -155,7 +155,11 @@ class ShippedMachinesTests(unittest.TestCase):
         schema = json.loads(
             (ROOT / "schema" / "machine.schema.json").read_text(encoding="utf-8"))
         required = schema["required"]
+        # That schema describes a version 0 record. A version 1 record is held
+        # to the generated one, whole, in test_machine_v1.py.
         for machine in self.machines:
+            if machine["schema_version"] != 0:
+                continue
             for field in required:
                 self.assertIn(field, machine, f"{machine['machine_id']} lacks {field}")
 
