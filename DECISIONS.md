@@ -267,7 +267,7 @@ Skew has no direction. The K2's note gives three lengths and an angle, and the f
 ## ADR-0012 — Sourcing level 0: the shopping list as upload files, from the hints a person wrote down, aged against a stated date
 
 **Date:** 2026-12-15
-**Status:** accepted, with one part open. Which two distributors get a file is Benji's choice and is not made yet: DigiKey and Mouser are built as the recommendation, and changing either is an edit to one table (`DISTRIBUTORS` in `scripts/sourcing.py`).
+**Status:** accepted. The two distributors that get a file are DigiKey and Mouser: Benji's choice, made 2026-12-16, of the pair that was built as the recommendation. Changing either is still an edit to one table (`DISTRIBUTORS` in `scripts/sourcing.py`). Neither upload has been tried.
 
 **Context.** OBC Master's electronics design studio plan (`docs/electronics-design-studio/PLAN.md`, section 10) sets four levels of sourcing. Level 0 has no account, no key and no network: from the hints in a manifest the studio writes one BOM file per distributor and a readable shopping list, and the user uploads the file and checks out. Row A4 of section 19.2 is its acceptance: two distributors' BOM import accepts the files, checked by hand; every line, the modules included, names a source that a person checked on a stated date, with its region and the lead time the source stated then, or a note that it stated none; a hint older than the stated age is flagged; nothing priced is stored.
 
