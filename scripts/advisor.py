@@ -4,6 +4,8 @@
     python scripts/advisor.py what-can-i-build [--inventory F] [--parts DIR]
     python scripts/advisor.py gaps <project-id> [--inventory F] [--parts DIR]
     python scripts/advisor.py inventory [--inventory F] [--parts DIR]
+    python scripts/advisor.py shopping-list [--for a,b] [--simultaneous]
+    python scripts/advisor.py sourcing --as-of YYYY-MM-DD --max-age-days N
 
 A requirement is exactly one of three kinds:
 
@@ -39,6 +41,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import machines as machines_lib  # noqa: E402
+import sourcing as sourcing_lib  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_PARTS = ROOT.parent / "OpenPartsCore"
@@ -475,6 +478,22 @@ def filament_shopping(results: list) -> list:
     )
 
 
+def sourcing_export(results: list, projects: list, registry: dict, simultaneous: bool,
+                    as_of: str, max_age_days: int,
+                    include_optional: bool = False) -> dict:
+    """The shopping list as files a distributor's BOM import takes (ADR-0012).
+
+    Sourcing level 0: the same gaps, on the same basis, with the source each
+    manifest's author wrote down for the part and the date they checked it.
+    It returns the files' text and writes nothing. `as_of` is the date hints
+    are aged against and `max_age_days` the age past which one is flagged;
+    both are the caller's to state, and the clock is never read.
+    """
+    return sourcing_lib.export(
+        shopping_list(results, simultaneous), filament_shopping(results), results,
+        projects, registry, simultaneous, as_of, max_age_days, include_optional)
+
+
 def render_shopping(items: list, simultaneous: bool, filament: list = ()) -> None:
     basis = "all at once" if simultaneous else "one at a time"
     if not items and not filament:
@@ -572,7 +591,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "command",
-        choices=["what-can-i-build", "gaps", "inventory", "shopping-list"],
+        choices=["what-can-i-build", "gaps", "inventory", "shopping-list", "sourcing"],
     )
     parser.add_argument("project", nargs="?", default=None)
     parser.add_argument("--inventory", type=Path, default=DEFAULT_INVENTORY)
@@ -591,6 +610,24 @@ def main() -> int:
         "--simultaneous", action="store_true",
         help="you want all the projects to exist at once, so shortfalls sum "
              "instead of being reused across sequential builds",
+    )
+    parser.add_argument(
+        "--as-of", default=None, metavar="YYYY-MM-DD",
+        help="sourcing: the date hints are aged against. Stated, never read "
+             "from the clock, so the same inputs give the same files",
+    )
+    parser.add_argument(
+        "--max-age-days", type=int, default=None, metavar="N",
+        help="sourcing: a hint checked more than N days before --as-of is flagged",
+    )
+    parser.add_argument(
+        "--include-optional", action="store_true",
+        help="sourcing: put optional lines that are short in the distributor files too",
+    )
+    parser.add_argument(
+        "--file", default=None, metavar="NAME",
+        help="sourcing: print one file's content and nothing else, to redirect "
+             "into a file of that name",
     )
     args = parser.parse_args()
 
@@ -638,7 +675,7 @@ def main() -> int:
         # Unknown does not fail: absence of declared machines is not a finding.
         return 0 if result["buildable"] and result["makeable"] is not False else 1
 
-    if args.command == "shopping-list":
+    if args.command in ("shopping-list", "sourcing"):
         chosen = projects
         if args.for_projects:
             wanted = {p.strip() for p in args.for_projects.split(",")}
@@ -648,6 +685,32 @@ def main() -> int:
                 print(f"unknown project(s): {', '.join(sorted(unknown))}", file=sys.stderr)
                 return 2
         results = [evaluate(p, owned, registry, machines) for p in chosen]
+        if args.command == "sourcing":
+            if args.as_of is None or args.max_age_days is None:
+                print("sourcing needs --as-of YYYY-MM-DD and --max-age-days N: "
+                      "neither is guessed", file=sys.stderr)
+                return 2
+            try:
+                export = sourcing_export(
+                    results, chosen, registry, args.simultaneous, args.as_of,
+                    args.max_age_days, args.include_optional)
+            except ValueError as exc:
+                print(str(exc), file=sys.stderr)
+                return 2
+            if args.file:
+                match = next((f for f in export["files"] if f["name"] == args.file), None)
+                if match is None:
+                    print(f"unknown file '{args.file}'. Known: "
+                          + ", ".join(f["name"] for f in export["files"]), file=sys.stderr)
+                    return 2
+                # Written as bytes: a CSV's line ends are its own, and text
+                # mode on Windows would turn each into two carriage returns.
+                sys.stdout.buffer.write(match["content"].encode("utf-8"))
+            elif args.json:
+                print(json.dumps(export, indent=2))
+            else:
+                print(sourcing_lib.render_text(export), end="")
+            return 0
         items = shopping_list(results, args.simultaneous)
         filament = filament_shopping(results)
         if args.json:

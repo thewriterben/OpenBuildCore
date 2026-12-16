@@ -22,13 +22,14 @@ Environment: `OBC_INVENTORY` (default `example/inventory.json`), `OBC_MACHINES` 
 | `what_can_i_build` | Every project evaluated against the inventory |
 | `gaps` | One project's shortfalls, with registry-derived suggestions |
 | `shopping_list` | Gaps aggregated, with an explicit sequential/simultaneous basis |
+| `sourcing_export` | The shopping list as files to save and upload: the full list, a readable text, and one BOM file each for DigiKey and Mouser, from the sources a manifest's author wrote down. `as_of` and `max_age_days` are required; a hint older than that is flagged and left out of the upload files. Returns text, writes nothing, looks nothing up, holds no price (ADR-0012) |
 | `list_machines` | The machines the user owns, with envelope, materials and constraints |
 | `can_print` | Which machines can make a part this size, and what stops the others |
 | `can_print_design` | The same, for an OpenDesignCore design, read from its provenance record |
 
 ## Why everything executes
 
-OpenDesignCore ADR-0009 draws the line at the store boundary: effects confined to a peer's own content-addressed stores execute, anything reaching beyond stops at a proposal. Nothing here writes to a store, moves hardware, or reaches a fabricator — so all eight tools execute, and there is nothing to propose.
+OpenDesignCore ADR-0009 draws the line at the store boundary: effects confined to a peer's own content-addressed stores execute, anything reaching beyond stops at a proposal. Nothing here writes to a store, moves hardware, or reaches a fabricator — so all nine tools execute, and there is nothing to propose.
 
 **There is deliberately no tool that edits inventory or machines.** Both are the user's own record of physical objects. An agent quietly deciding you own three more resistors than you do would poison every answer downstream, and the error would only surface at the bench. The same applies to a build volume nobody measured.
 

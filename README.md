@@ -57,6 +57,14 @@ Shopping list (assuming you build them one at a time):
 
 Also: `advisor.py inventory`, `advisor.py gaps <project-id>`, and `--json` on any command.
 
+### And as files a distributor's BOM upload takes
+
+```
+python scripts/advisor.py sourcing --for env-monitor-modules --as-of 2026-12-15 --max-age-days 90
+```
+
+The same list, with the source the manifest's author wrote down for each line and the date they checked it, or `NONE RECORDED` where they wrote none. `--file digikey-bom.csv` or `--file mouser-bom.csv` prints one upload file, to redirect into a file of your own; `--file shopping-list.csv` prints the whole list; `--json` returns all four. `--as-of` and `--max-age-days` are both required: a source's age is counted to the date you state, never to the clock, and one older than the age you state is flagged and left out of the upload files. Nothing is looked up and no price is held anywhere, so stock, price and lead time are the distributor's page to say on the day you upload (ADR-0012). **Whether either upload accepts its file has not been tried.**
+
 ### And whether you can actually make the parts
 
 ```
@@ -200,7 +208,7 @@ ClawBot is listed because it exists and emits manifests against **this repo's sc
 
 - Not a parts database. Facts about parts belong upstream, with citations.
 - Not a store: no pricing, no stock. Those are live and belong to distributor APIs, keyed by the ids here.
-- Not a scheduler or a BOM tool.
+- Not a scheduler or a BOM tool. `sourcing` writes out what the manifests already say; it edits no bill of materials.
 - Not a slicer. `machines.py` does pre-slicing triage — fit, material, feature floor — and hands anything requiring toolpaths to a real slicer.
 
 ## License
