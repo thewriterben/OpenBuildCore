@@ -150,7 +150,7 @@ class VersionSwitchTests(_Case):
         # with one field nothing defines is refused as a closed object.
         projects = sorted((ROOT / "data" / "projects").glob("*.json"))
         self.assertLessEqual(SHIPPED_AS_VERSION_0, {path.stem for path in projects})
-        self.assertLessEqual({"env-monitor-modules", "webcam-stand"},
+        self.assertLessEqual({"env-monitor-modules", "webcam-stand", "scan-bench"},
                              {path.stem for path in projects})
         for path in projects:
             with self.subTest(project=path.name):
@@ -535,6 +535,29 @@ class StructureTests(_Case):
         self.assertIsNone(part["params"])
         self.assertIsNone(part["file"])
         self.assertEqual(part["fit_critical"], ["clip-notch"])
+
+    def test_the_scan_bench_is_shipped_as_a_partial_entry(self):
+        # The bench's design names more parts than the registry holds, so the
+        # entry is partial and says so. Two things keep that honest. The need
+        # list and the bill of materials name the same parts at the same
+        # counts: the advisor reads only `requires` (ADR-0009), so a line in
+        # the bill alone would be a part its answer never asks for. And the
+        # fields that would say the build is described stay null until it is.
+        path = ROOT / "data" / "projects" / "scan-bench.json"
+        bench = json.loads(path.read_text(encoding="utf-8"))
+        needs = [(line["part_id"], line["qty"]) for line in bench["requires"]]
+        lines = [(line["part_id"], line["qty"]) for line in bench["bom"]]
+        self.assertEqual(needs, lines)
+        self.assertEqual(len({part_id for part_id, _ in needs}), len(needs))
+        self.assertFalse(any(line["optional"] or line["alternates"] for line in bench["bom"]))
+        self.assertEqual(
+            {part["model"] for part in bench["printed_parts"]},
+            {"scan-bench-camera-plate/0.1", "scan-bench-pi-plate/0.1",
+             "scan-bench-foot/0.1", "scan-bench-washer/0.1"})
+        for field in ("steps", "wiring", "firmware", "power", "safety", "deploy"):
+            with self.subTest(field=field):
+                self.assertIsNone(bench[field])
+        self.assertIn("NOT THE WHOLE PARTS LIST", bench["description"])
 
     def test_wiring(self):
         def wired(wire):
