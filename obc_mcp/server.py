@@ -164,14 +164,7 @@ def shopping_list(project_ids: str = "", simultaneous: bool = False) -> dict:
     cannot apply to it.
     """
     registry, owned, projects = _load()
-    chosen = projects
-    if project_ids.strip():
-        wanted = {p.strip() for p in project_ids.split(",") if p.strip()}
-        chosen = [p for p in projects if p["id"] in wanted]
-        unknown = wanted - {p["id"] for p in chosen}
-        if unknown:
-            raise ValueError(f"unknown project(s): {', '.join(sorted(unknown))}")
-
+    chosen = _chosen(projects, project_ids)
     machines = _machines_or_none()
     results = [advisor.evaluate(p, owned, registry, machines) for p in chosen]
     return {
@@ -179,6 +172,49 @@ def shopping_list(project_ids: str = "", simultaneous: bool = False) -> dict:
         "items": advisor.shopping_list(results, simultaneous),
         "filament": advisor.filament_shopping(results),
     }
+
+
+def _chosen(projects: list, project_ids: str) -> list:
+    """The projects a comma-separated list names; all of them when it is empty."""
+    if not project_ids.strip():
+        return projects
+    wanted = {p.strip() for p in project_ids.split(",") if p.strip()}
+    chosen = [p for p in projects if p["id"] in wanted]
+    unknown = wanted - {p["id"] for p in chosen}
+    if unknown:
+        raise ValueError(f"unknown project(s): {', '.join(sorted(unknown))}")
+    return chosen
+
+
+@server.tool()
+def sourcing_export(as_of: str, max_age_days: int, project_ids: str = "",
+                    simultaneous: bool = False, include_optional: bool = False) -> dict:
+    """The shopping list as files a distributor's BOM import takes (level 0).
+
+    Returns the files as text, under `files`, for the user to save and upload
+    themselves: a list that keeps everything (`shopping-list.csv`), the same
+    as readable text, and one file per distributor. This writes nothing,
+    reaches no network and holds no key.
+
+    Every source named is one a manifest's author wrote down, with the date
+    they checked it. Nothing is looked up and nothing is filled in: a line no
+    hint covers says "none recorded", and so does a hint with no region or no
+    lead time. There is no price anywhere.
+
+    `as_of` (YYYY-MM-DD) is the date hints are aged against, and
+    `max_age_days` the age past which one is flagged, its lead time with it.
+    Both are yours to state and neither is guessed: the clock is never read,
+    so the same inputs give the same files. `simultaneous` is the shopping
+    list's basis. A distributor file holds only parts a maker's part number
+    is recorded for; `left_out_of_distributor_files` says what it leaves out
+    and why. Optional lines stay out of those files unless `include_optional`.
+    """
+    registry, owned, projects = _load()
+    chosen = _chosen(projects, project_ids)
+    machines = _machines_or_none()
+    results = [advisor.evaluate(p, owned, registry, machines) for p in chosen]
+    return advisor.sourcing_export(results, chosen, registry, simultaneous, as_of,
+                                   max_age_days, include_optional)
 
 
 def _machines():
