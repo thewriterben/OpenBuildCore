@@ -1,0 +1,195 @@
+{
+  "schema_version": 1,
+  "id": "scan-bench",
+  "name": "Scan bench, stage 1",
+  "description": "Stage 1 of the scan bench: a T-slot frame with a fixed overview camera over a measuring bed, a fixed close-up camera over one inspection cell beside the bed, programmable lights and a light shroud, run by one Raspberry Pi 5. The design is scan-bench.md in OBC Master. Nothing of stage 1 is built, ordered or tested, and some of its points are still open. THIS ENTRY IS NOT THE WHOLE PARTS LIST. It names the nine bought parts that have a record in the parts registry and the four printed part models. It leaves out, among others, the overview camera's lens, the four light sticks, the 5 A supply for the full set of lights and its mains cord, the fuses, the lights' capacitor and resistor, the wiring parts, the 26 corner brackets, the steel rules, the bed plate, the backlight, the shroud with its screws, tape and door switch, the diffuser, and the Raspberry Pi's own supply, cooler and card: none has a registry record yet, and a manifest may name only parts the registry holds. So an answer of buildable for this project does not mean the bench can be built. Each requirement's note says what is not settled about its part: the close-up lens, the camera leads' length, and the bolt's length and fit. The frame profile is counted in pieces, which cannot say that a piece is long enough. The printed parts are two camera plates (one model, a different reach), one plate for the Raspberry Pi, four feet and sixteen washers. They carry no material, and no requirement to make them is written, because the design names no print material and their sizes wait for measurements of the parts in hand. The feet and the washers are each listed once: a printed part has a count only in such a requirement. There are no steps, wiring, firmware or power here yet. Safety is not declared. The design's section 10 names bright lights, network exposure and a camera in a home among its hazards; this schema has no hazard kind for light, and the lamp safety standard the design points to is unread.",
+  "rung": 1,
+  "trust": "catalogue",
+  "difficulty": null,
+  "policy_categories": null,
+  "requires": [
+    {
+      "part_id": "boards/raspberry-pi-5",
+      "qty": 1,
+      "note": "Runs both cameras and the lights. It sits on a printed plate on the side post, outside the shroud (sections 5.5 and 5.7)."
+    },
+    {
+      "part_id": "electronic/rpi-hq-camera-cs-mount",
+      "qty": 2,
+      "note": "One is the overview camera on the column and one is the close-up camera on the side post (sections 6.1 to 6.3). Each needs a lens, which is a separate part."
+    },
+    {
+      "part_id": "mechanical/waveshare-18154-lens-25mm-c-mount",
+      "qty": 1,
+      "note": "The close-up camera's lens. The design has not settled it: it weighs this 25 mm lens, which its price check and cable runs use, against a 16 mm lens that would sit closer than that lens's listed minimum distance, and neither lens has been tried (sections 5.4, 6.2 and 11). The registry record says the camera needs its C-CS adapter fitted to take this lens; the design says the adapter ring comes with the camera, read from sellers' pages (section 11). The overview camera's 8 mm lens has no registry record and is not a requirement here."
+    },
+    {
+      "part_id": "electronic/lead-csi-22pin-15pin",
+      "qty": 2,
+      "note": "One for each camera. The record is a family with no length. The design estimates the runs along the frame at about 435 mm and 390 mm, and 500 mm is the longest lead it found for sale (section 5.5); section 5.7 then changes the route, so the runs are measured on the built frame before a length is relied on."
+    },
+    {
+      "part_id": "electronic/adafruit-2862-neopixel-ring-24-rgbw",
+      "qty": 1,
+      "note": "The top light, high in the shroud beside the overview camera, behind a diffuser (section 6.4). The four sticks of the low light have no registry record and are not requirements here."
+    },
+    {
+      "part_id": "electronic/adafruit-276-supply-5v-2a",
+      "qty": 1,
+      "note": "The design says this supply covers the ring alone and runs the first lighting test (section 6.4); the ring's record holds no current figure, so the registry cannot check that. The ring and the sticks together need the design's 5 A supply, which has no registry record. This one is a wall supply that plugs into the mains, with a barrel plug on its 5 V side; the design keeps mains voltage outside the bench (section 10)."
+    },
+    {
+      "part_id": "electronic/sn74ahct125",
+      "qty": 1,
+      "note": "Raises the Raspberry Pi's 3.3 V data signal to the lights' 5 V, and is powered from the lights' supply (section 6.4). The record is the chip and not a seller's listing: which of the chip's packages a listing ships is not in it."
+    },
+    {
+      "part_id": "mechanical/8020-20-2020-profile",
+      "qty": 17,
+      "note": "Seventeen cut pieces, 10,170 mm in all (section 5.2): four uprights of 750 mm, eleven horizontal pieces of 560 mm, one column of 300 mm and one side post of 710 mm. The count is pieces, and it does not check a piece's length."
+    },
+    {
+      "part_id": "mechanical/8020-75-3581-bolt-assembly-m5x8",
+      "qty": 14,
+      "note": "Two for each camera plate, two for the Raspberry Pi's plate and eight for the feet (section 5.5). Two things are not settled. The 8 mm length depends on the plates' thickness, and the model of the Raspberry Pi's plate found it too short. And the registry record does not confirm which profile series this assembly's T-nut fits. The shroud's sixteen M5 by 12 mm screws with their T-nuts, and the frame's 26 corner brackets with their fasteners, are not counted here: none has a registry record, and no bracket part is chosen."
+    }
+  ],
+  "related_designs": [
+    "OBC Master, docs/electronics-design-studio/scan-bench.md: the design, sections 4, 5.2, 5.4 to 5.7, 6.1 to 6.4, 10 and 11",
+    "OpenDesignCore, the four scan-bench models, version 0.1: every size is an input and none has a default"
+  ],
+  "provenance": null,
+  "bom": [
+    {
+      "ref": "PI",
+      "part_id": "boards/raspberry-pi-5",
+      "qty": 1,
+      "role": "controller",
+      "alternates": null,
+      "distributor_hints": null,
+      "optional": false
+    },
+    {
+      "ref": "CAMERA",
+      "part_id": "electronic/rpi-hq-camera-cs-mount",
+      "qty": 2,
+      "role": "camera",
+      "alternates": null,
+      "distributor_hints": null,
+      "optional": false
+    },
+    {
+      "ref": "LENS_CLOSEUP",
+      "part_id": "mechanical/waveshare-18154-lens-25mm-c-mount",
+      "qty": 1,
+      "role": "lens",
+      "alternates": null,
+      "distributor_hints": null,
+      "optional": false
+    },
+    {
+      "ref": "CAMERA_LEAD",
+      "part_id": "electronic/lead-csi-22pin-15pin",
+      "qty": 2,
+      "role": "camera-lead",
+      "alternates": null,
+      "distributor_hints": null,
+      "optional": false
+    },
+    {
+      "ref": "RING",
+      "part_id": "electronic/adafruit-2862-neopixel-ring-24-rgbw",
+      "qty": 1,
+      "role": "top-light",
+      "alternates": null,
+      "distributor_hints": null,
+      "optional": false
+    },
+    {
+      "ref": "SUPPLY_RING",
+      "part_id": "electronic/adafruit-276-supply-5v-2a",
+      "qty": 1,
+      "role": "light-supply",
+      "alternates": null,
+      "distributor_hints": null,
+      "optional": false
+    },
+    {
+      "ref": "LEVEL_SHIFTER",
+      "part_id": "electronic/sn74ahct125",
+      "qty": 1,
+      "role": "level-shifter",
+      "alternates": null,
+      "distributor_hints": null,
+      "optional": false
+    },
+    {
+      "ref": "PROFILE",
+      "part_id": "mechanical/8020-20-2020-profile",
+      "qty": 17,
+      "role": "frame",
+      "alternates": null,
+      "distributor_hints": null,
+      "optional": false
+    },
+    {
+      "ref": "BOLT",
+      "part_id": "mechanical/8020-75-3581-bolt-assembly-m5x8",
+      "qty": 14,
+      "role": "mount-fastener",
+      "alternates": null,
+      "distributor_hints": null,
+      "optional": false
+    }
+  ],
+  "printed_parts": [
+    {
+      "ref": "PLATE_OVERVIEW",
+      "model": "scan-bench-camera-plate/0.1",
+      "params": null,
+      "file": null,
+      "material": null,
+      "fit_critical": null
+    },
+    {
+      "ref": "PLATE_CLOSEUP",
+      "model": "scan-bench-camera-plate/0.1",
+      "params": null,
+      "file": null,
+      "material": null,
+      "fit_critical": null
+    },
+    {
+      "ref": "PI_PLATE",
+      "model": "scan-bench-pi-plate/0.1",
+      "params": null,
+      "file": null,
+      "material": null,
+      "fit_critical": null
+    },
+    {
+      "ref": "FOOT",
+      "model": "scan-bench-foot/0.1",
+      "params": null,
+      "file": null,
+      "material": null,
+      "fit_critical": null
+    },
+    {
+      "ref": "WASHER",
+      "model": "scan-bench-washer/0.1",
+      "params": null,
+      "file": null,
+      "material": null,
+      "fit_critical": null
+    }
+  ],
+  "tools": null,
+  "skills": null,
+  "wiring": null,
+  "steps": null,
+  "firmware": null,
+  "power": null,
+  "safety": null,
+  "deploy": null
+}
