@@ -640,6 +640,16 @@ class _ManifestV1:
     skip a value of the wrong type rather than report it again or crash on it.
     """
 
+    # The tables the structure walk reads. A machine record's walk (_MachineV1)
+    # is this one over the machine tables.
+    objects = V1_OBJECTS
+    optional_keys = V1_OPTIONAL_KEYS
+    enums = V1_ENUMS
+    text_limits = V1_TEXT_LIMITS
+    scalars = V1_SCALARS
+    patterns = V1_PATTERNS
+    regexes = V1_RE
+
     def __init__(self, path: Path, ids: set, capabilities: set):
         self.path = path
         self.ids = ids
@@ -654,13 +664,13 @@ class _ManifestV1:
     def value(self, where: str, value, kind) -> None:
         if isinstance(kind, tuple):
             self.array(where, value, kind[1])
-        elif kind in V1_OBJECTS:
+        elif kind in self.objects:
             self.obj(where, value, kind)
         elif kind.startswith("enum:"):
             self.enum(where, value, kind[len("enum:"):])
         elif kind.startswith("path:"):
             self.path_in_project(where, value, kind[len("path:"):])
-        elif kind in V1_SCALARS:
+        elif kind in self.scalars:
             self.scalar(where, value, kind)
         else:
             self.token(where, value, kind)
@@ -669,13 +679,13 @@ class _ManifestV1:
         if not isinstance(value, dict):
             self.bad(where, f"is {_json_type(value)}, not an object")
             return
-        fields = V1_OBJECTS[name]
+        fields = self.objects[name]
         for key in value:
             if key not in fields:
                 self.unknown_field(where, key)
         for key, (kind, nullable) in fields.items():
             if key not in value:
-                if name not in V1_OPTIONAL_KEYS:
+                if name not in self.optional_keys:
                     self.bad(where, f"missing field {_shown(key)}; version 1 writes every "
                              "field out, null where the field allows it")
                 continue
@@ -712,14 +722,14 @@ class _ManifestV1:
                 self.value(f"{where}[{index}]", item, item_kind)
 
     def enum(self, where: str, value, name: str) -> None:
-        allowed = V1_ENUMS[name]
+        allowed = self.enums[name]
         # Compared with the type, because in Python True == 1 and 1.0 == 1.
         if not any(type(value) is type(option) and value == option for option in allowed):
             self.bad(where, f"{_shown(value)} is not one of {_listed(allowed)}")
 
     def scalar(self, where: str, value, kind: str) -> None:
-        if kind in V1_TEXT_LIMITS:
-            limit = V1_TEXT_LIMITS[kind]
+        if kind in self.text_limits:
+            limit = self.text_limits[kind]
             if not isinstance(value, str):
                 self.bad(where, f"is {_json_type(value)}, not a string")
             elif not value.strip():
@@ -782,8 +792,9 @@ class _ManifestV1:
         problem = _metacharacter_problem(value)
         if problem is None and value.startswith("-"):
             problem = f"{_shown(value)} starts with '-', which a command line reads as an option"
-        if problem is None and not V1_RE[name].fullmatch(value):
-            problem = f"{_shown(value)} does not match the {name} pattern ^{V1_PATTERNS[name]}$"
+        if problem is None and not self.regexes[name].fullmatch(value):
+            problem = (f"{_shown(value)} does not match the {name} pattern "
+                       f"^{self.patterns[name]}$")
         if problem is None and name == "date":
             try:
                 date.fromisoformat(value)
@@ -1283,8 +1294,9 @@ def _extension_pattern(use: str) -> str:
     return "|".join(alternatives)
 
 
-def schema_v1_document() -> dict:
-    """The JSON Schema for version 1, generated from the tables this script enforces."""
+def _schema_defs(objects: dict, optional_keys: set, patterns: dict, max_length: dict,
+                 enums: dict, text_limits: dict) -> tuple:
+    """The definitions a set of tables generates, and the function that adds one more."""
     defs = {}
 
     def put(name: str, schema: dict) -> None:
@@ -1303,24 +1315,31 @@ def schema_v1_document() -> dict:
                               {"pattern": _extension_pattern(kind[len("path:"):])}]}
         return {"$ref": f"#/$defs/{kind.split(':', 1)[-1]}"}
 
-    for name, fields in V1_OBJECTS.items():
+    for name, fields in objects.items():
         properties = {
             key: {"anyOf": [of(kind), {"type": "null"}]} if nullable else of(kind)
             for key, (kind, nullable) in fields.items()
         }
         schema = {"type": "object", "properties": properties, "additionalProperties": False}
-        if name not in V1_OPTIONAL_KEYS:
+        if name not in optional_keys:
             schema["required"] = list(fields)
         put(name, schema)
-    for name, pattern in V1_PATTERNS.items():
+    for name, pattern in patterns.items():
         schema = {"type": "string", "pattern": f"^{pattern}$"}
-        if name in V1_MAX_LENGTH:
-            schema["maxLength"] = V1_MAX_LENGTH[name]
+        if name in max_length:
+            schema["maxLength"] = max_length[name]
         put(name, schema)
-    for name, values in V1_ENUMS.items():
+    for name, values in enums.items():
         put(name, {"enum": list(values)})
-    for name, limit in V1_TEXT_LIMITS.items():
+    for name, limit in text_limits.items():
         put(name, {"type": "string", "minLength": 1, "maxLength": limit, "pattern": r"\S"})
+    return defs, put
+
+
+def schema_v1_document() -> dict:
+    """The JSON Schema for version 1, generated from the tables this script enforces."""
+    defs, put = _schema_defs(V1_OBJECTS, V1_OPTIONAL_KEYS, V1_PATTERNS, V1_MAX_LENGTH,
+                             V1_ENUMS, V1_TEXT_LIMITS)
     put("count", {"type": "integer", "minimum": 1})
     put("whole", {"type": "integer", "minimum": 0})
     put("positive", {"type": "number", "exclusiveMinimum": 0})
@@ -1423,61 +1442,463 @@ def check_inventory(path: Path, ids: set) -> list:
     return errors
 
 
+# -- machine records -----------------------------------------------------------
+#
+# A machine record carries its own schema_version, and that integer picks the
+# rules (ADR-0011), as a manifest's does (ADR-0008). Version 0 is checked by
+# version 0's rules. Version 1 is defined by the tables below:
+# schema/machine.v1.schema.json is generated from them, and a test fails when
+# the file and the tables differ.
+
+MACHINE_VERSIONS = "0 and 1"
+
+MACHINE_V1_PATTERNS = {
+    "machine_id": r"[a-z0-9][a-z0-9-]{0,63}",
+    # A word a slicer profile is chosen by: a driver, a material, a nozzle type.
+    "word": r"[a-z0-9][a-z0-9_-]{0,63}",
+    # A name the printer's firmware saved something under. It is written into a
+    # G-code line (SKEW_PROFILE LOAD=<name>), so it is a token and never a text.
+    "profile_name": r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}",
+    "date": V1_PATTERNS["date"],
+}
+MACHINE_V1_RE = {name: re.compile(pattern) for name, pattern in MACHINE_V1_PATTERNS.items()}
+
+MACHINE_V1_ENUMS = {
+    "process": ("fdm", "sla", "sls", "cnc-mill", "cnc-lathe", "laser", "sheet-metal", "pcba"),
+    # A plane of the machine. A skew is measured in one; a fit entry names the
+    # one its fitted cross-section was printed in.
+    "plane": ("xy", "xz", "yz"),
+}
+
+MACHINE_V1_TEXT_LIMITS = {"short_text": 200, "text": 4000, "note": 8000}
+MACHINE_V1_SCALARS = (*MACHINE_V1_TEXT_LIMITS, "positive", "nonnegative", "number",
+                      "boolean", "tier", "version_one")
+
+# The fit block's key, and the grades of fit it holds a clearance for (studio
+# plan, contract C4).
+MACHINE_FIT_KEY = ("material", "nozzle_diameter_mm", "layer_height_mm", "orientation")
+MACHINE_FIT_GRADES = ("press", "snug", "sliding", "loose")
+# Numbers the fit block must not hold, because another record owns each (C4).
+FIT_FOREIGN_RE = re.compile(r"scale|skew|shrink")
+
+# Each object's fields as (kind, nullable), as in V1_OBJECTS. Version 1 is
+# closed and written out. axis_calibration and skew are the exception
+# (MACHINE_V1_OPTIONAL_KEYS): there a key is present only when that axis or
+# plane was measured, which is version 0's rule for an axis, and the rule
+# OpenDesignCore's reader already follows.
+MACHINE_V1_OBJECTS = {
+    "machine": {
+        "schema_version": ("version_one", False),
+        "machine_id": ("machine_id", False),
+        "make": ("short_text", False),
+        "model": ("short_text", False),
+        "process": ("enum:process", False),
+        "driver": ("word", True),
+        "tier": ("tier", True),
+        "envelope_mm": ("envelope", False),
+        "materials": (("list", "word"), False),
+        "constraints": ("constraints", False),
+        "axis_calibration": ("axis_calibration", True),
+        "measured_throughput": ("throughput", True),
+        "fit": (("list", "fit_entry"), True),
+        "source": ("source", False),
+        "note": ("note", True),
+    },
+    "envelope": {
+        "x": ("positive", False),
+        "y": ("positive", False),
+        "z": ("positive", False),
+    },
+    "constraints": {
+        "nozzle_diameter_mm": ("positive", True),
+        "min_feature_mm": ("positive", True),
+        "max_nozzle_temp_c": ("number", True),
+        "max_bed_temp_c": ("number", True),
+        "chamber_heated": ("boolean", True),
+        "chamber_max_usable_c": ("number", True),
+        "min_layer_height_mm": ("positive", True),
+        "max_layer_height_mm": ("positive", True),
+        "nozzle_type": ("word", True),
+    },
+    "axis_calibration": {
+        "x": ("axis", False),
+        "y": ("axis", False),
+        "z": ("axis", False),
+        "skew": ("skew", False),
+    },
+    "axis": {
+        "verified_on": ("date", False),
+        "residual_pct": ("number", False),
+        "how_measured": ("text", False),
+        "rotation_distance": ("positive", True),
+    },
+    "skew": {
+        "xy": ("skew_plane", False),
+        "xz": ("skew_plane", False),
+        "yz": ("skew_plane", False),
+    },
+    "skew_plane": {
+        "measured_on": ("date", False),
+        "angle_deg": ("nonnegative", False),
+        "how_measured": ("text", False),
+        "correction": ("skew_correction", True),
+    },
+    "skew_correction": {
+        "firmware_profile": ("profile_name", False),
+        "how_applied": ("text", False),
+    },
+    "throughput": {
+        "cubic_mm_per_hour": ("positive", False),
+        "how_measured": ("text", False),
+        "measured_on": ("date", True),
+    },
+    "fit_entry": {
+        "material": ("word", False),
+        "nozzle_diameter_mm": ("positive", False),
+        "layer_height_mm": ("positive", False),
+        "orientation": ("enum:plane", False),
+        "outer_offset": ("fit_measurement", True),
+        "inner_offset": ("fit_measurement", True),
+        "clearance": ("fit_clearance", False),
+    },
+    "fit_clearance": {grade: ("fit_measurement", True) for grade in MACHINE_FIT_GRADES},
+    "fit_measurement": {
+        "value_mm": ("number", False),
+        "how_measured": ("text", False),
+        "measured_on": ("date", False),
+        "valid_until": ("date", False),
+    },
+    "source": {
+        "citation": ("text", False),
+        "url": ("text", True),
+        "retrieved": ("date", True),
+        "note": ("text", True),
+    },
+}
+MACHINE_V1_OPTIONAL_KEYS = {"axis_calibration", "skew"}
+
+MACHINE_V1_MEANINGS = (
+    "A field that is null says nothing was measured or nothing is known; it never means zero.",
+    "In axis_calibration a key is present only when that axis, or a skew, was measured.",
+    "skew.<plane>.angle_deg is the size of the angle by which that plane's two axes are off "
+    "square, in degrees, measured with no correction applied; correction is null when "
+    "nothing corrects it, and firmware_profile is the name the printer's firmware saved the "
+    "correction under.",
+    "fit is null when no fit has been measured on this machine. An entry is keyed by "
+    "material, nozzle_diameter_mm, layer_height_mm and orientation, the plane the fitted "
+    "cross-section was printed in (xy: a hole or a peg whose axis is vertical).",
+    "outer_offset and inner_offset are the printed size minus the modelled size, in mm, "
+    "across an outer feature (a peg, a width) and across an inner one (a hole, a slot).",
+    "clearance.<grade>.value_mm is the gap per side, in mm, drawn in the model between two "
+    "mating features that gave that grade of fit when printed; a negative value is an "
+    "interference.",
+    "valid_until is the last day a measurement is treated as valid.",
+)
+
+MACHINE_V1_RULES_BEYOND_SCHEMA = (
+    "A date is a day on the calendar.",
+    "A machine_id is used once in a file, and no key appears twice in one object.",
+    "materials names nothing twice.",
+    "min_layer_height_mm is not above max_layer_height_mm.",
+    "axis_calibration, when it is not null, names at least one axis or a skew, and a skew "
+    "names at least one plane.",
+    "A fit entry's material is one of the machine's materials, its layer height lies within "
+    "the machine's layer heights where the record gives both, and no two entries share "
+    "material, nozzle, layer height and orientation.",
+    "A fit entry measures at least one thing, and no measurement's valid_until is before "
+    "its measured_on.",
+    "The fit block holds no machine scale and no skew (axis_calibration owns those) and no "
+    "material shrinkage (the material's own record owns that): each number has one owner.",
+    "A measurement past its valid_until is not refused here: it is still a true record of "
+    "what was measured. The reader decides, against a date it is given "
+    "(scripts/machines.py, fit_lookup), and reports it as expired, never as valid.",
+)
+
+
+class _MachineV1(_ManifestV1):
+    """One version 1 machine record: the structure walk, then the rules across fields.
+
+    The walk is the manifest's, over the machine tables.
+    """
+
+    objects = MACHINE_V1_OBJECTS
+    optional_keys = MACHINE_V1_OPTIONAL_KEYS
+    enums = MACHINE_V1_ENUMS
+    text_limits = MACHINE_V1_TEXT_LIMITS
+    scalars = MACHINE_V1_SCALARS
+    patterns = MACHINE_V1_PATTERNS
+    regexes = MACHINE_V1_RE
+
+    def __init__(self, path: Path):
+        super().__init__(path, set(), set())
+
+    def unknown_field(self, where: str, key: str) -> None:
+        if ".fit[" in where and FIT_FOREIGN_RE.search(key.lower()):
+            reason = ("the fit block holds no machine scale and no skew (axis_calibration "
+                      "owns those) and no material shrinkage (the material's own record "
+                      "owns that); each number has one owner (studio plan, C4)")
+        else:
+            reason = "version 1 objects are closed, so a new field needs a new schema version"
+        self.bad(where, f"unknown field {_shown(key)}; {reason}")
+
+    def scalar(self, where: str, value, kind: str) -> None:
+        if kind == "tier":
+            if not (type(value) is int and 0 <= value <= 3):
+                self.bad(where, f"is {_shown(value)}; a tier is a whole number from 0 to 3")
+        else:
+            super().scalar(where, value, kind)
+
+    def day(self, value):
+        """The date a field holds, or None when the structure walk has already refused it."""
+        if isinstance(value, str) and self.regexes["date"].fullmatch(value):
+            try:
+                return date.fromisoformat(value)
+            except ValueError:
+                return None
+        return None
+
+    def rules(self, where: str, m: dict) -> None:
+        materials = [item for item in _as_list(m.get("materials")) if isinstance(item, str)]
+        for repeat in _repeats(materials):
+            self.bad(_join(where, "materials"), f"lists {_shown(repeat)} twice")
+
+        constraints = _as_dict(m.get("constraints"))
+        low, high = constraints.get("min_layer_height_mm"), constraints.get("max_layer_height_mm")
+        layers = (low, high) if _finite_number(low) and _finite_number(high) else None
+        if layers and low > high:
+            self.bad(_join(where, "constraints"),
+                     f"min_layer_height_mm {low} is above max_layer_height_mm {high}")
+            layers = None
+
+        calibration = m.get("axis_calibration")
+        at = _join(where, "axis_calibration")
+        if calibration == {}:
+            self.bad(at, "names no axis and no skew; write null when nothing has been measured")
+        if _as_dict(calibration).get("skew") == {}:
+            self.bad(_join(at, "skew"),
+                     "names no plane; leave skew out when none has been measured")
+
+        seen = {}
+        for index, entry in enumerate(_as_list(m.get("fit"))):
+            if isinstance(entry, dict):
+                self.fit_rules(f"{_join(where, 'fit')}[{index}]", index, entry, materials,
+                               layers, seen)
+
+    def fit_rules(self, at: str, index: int, entry: dict, materials: list, layers,
+                  seen: dict) -> None:
+        material = entry.get("material")
+        if (isinstance(material, str) and self.regexes["word"].fullmatch(material)
+                and material not in materials):
+            self.bad(_join(at, "material"), f"{_shown(material)} is not one of this machine's "
+                     f"materials ({_listed(materials)})")
+        layer = entry.get("layer_height_mm")
+        if layers and _finite_number(layer) and layer > 0 and not layers[0] <= layer <= layers[1]:
+            self.bad(_join(at, "layer_height_mm"), f"{layer} is outside this machine's layer "
+                     f"heights, {layers[0]} to {layers[1]}")
+
+        key = tuple(entry.get(name) for name in MACHINE_FIT_KEY)
+        if all(isinstance(part, str) or _finite_number(part) for part in key):
+            if key in seen:
+                self.bad(at, "has the material, nozzle, layer height and orientation of "
+                         f"fit[{seen[key]}]; one key holds one entry")
+            else:
+                seen[key] = index
+
+        clearance = entry.get("clearance")
+        if not isinstance(clearance, dict):
+            return
+        numbers = {"outer_offset": entry.get("outer_offset"),
+                   "inner_offset": entry.get("inner_offset"),
+                   **{f"clearance.{grade}": clearance.get(grade) for grade in MACHINE_FIT_GRADES}}
+        if all(number is None for number in numbers.values()):
+            self.bad(at, "measures nothing; leave the entry out until something has been "
+                     "measured")
+        for name, number in numbers.items():
+            made = self.day(_as_dict(number).get("measured_on"))
+            until = self.day(_as_dict(number).get("valid_until"))
+            if made and until and until < made:
+                self.bad(f"{at}.{name}", f"valid_until {until} is before measured_on {made}; "
+                         "a measurement cannot expire before it was made")
+
+
+def check_machine_v1(path: Path, where: str, machine: dict) -> list:
+    """Check one version 1 machine record: structure, then the rules across fields."""
+    record = _MachineV1(path)
+    record.obj(where, machine, "machine")
+    record.rules(where, machine)
+    return record.errors
+
+
+def machine_schema_v1_document() -> dict:
+    """The JSON Schema for a version 1 machine record, generated from the tables above."""
+    defs, put = _schema_defs(MACHINE_V1_OBJECTS, MACHINE_V1_OPTIONAL_KEYS, MACHINE_V1_PATTERNS,
+                             {}, MACHINE_V1_ENUMS, MACHINE_V1_TEXT_LIMITS)
+    put("positive", {"type": "number", "exclusiveMinimum": 0})
+    put("nonnegative", {"type": "number", "minimum": 0})
+    put("number", {"type": "number"})
+    put("boolean", {"type": "boolean"})
+    put("tier", {"type": "integer", "minimum": 0, "maximum": 3})
+    put("version_one", {"const": 1})
+    return {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "openbuildcore/machine.v1.schema.json",
+        "title": "OpenBuildCore machine record, schema version 1",
+        "$comment": ("Generated from the tables in scripts/validate.py by "
+                     "`python scripts/validate.py --write-machine-v1-schema`. Edit the "
+                     "tables, not this file (ADR-0011)."),
+        "description": ("One machine record, version 1 (ADR-0011): an entry of the machines "
+                        "list in a machines file. The file's own schema_version stays 0, and "
+                        "a version 0 record is described by machine.schema.json. What the "
+                        "fields mean: " + " ".join(MACHINE_V1_MEANINGS) + " This schema is "
+                        "the shape. scripts/validate.py enforces it, and these rules beyond "
+                        "it: " + " ".join(MACHINE_V1_RULES_BEYOND_SCHEMA)),
+        "$ref": "#/$defs/machine",
+        "$defs": defs,
+    }
+
+
+def machine_schema_v1_text() -> str:
+    """The version 1 machine schema file's exact text."""
+    return json.dumps(machine_schema_v1_document(), indent=2, ensure_ascii=False) + "\n"
+
+
+def _v0_unknown_fields(schema: dict, node: dict, value, where: str) -> list:
+    """The fields of `value` that the version 0 schema closes an object against."""
+    if "$ref" in node:
+        node = schema["$defs"][node["$ref"].rsplit("/", 1)[-1]]
+    if not isinstance(value, dict):
+        return []
+    properties = node.get("properties", {})
+    found = []
+    for key, item in value.items():
+        if key in properties:
+            found.extend(_v0_unknown_fields(schema, properties[key], item, _join(where, key)))
+        elif node.get("additionalProperties") is False:
+            found.append(f"{where}: unknown field {_shown(key)}; schema/machine.schema.json "
+                         "does not allow it in a version 0 record")
+    return found
+
+
+def check_machine_v0(path: Path, where: str, machine: dict, schema: dict) -> list:
+    """Check one version 0 machine record.
+
+    These are version 0's rules. The sourcing checks are as they were. The
+    unknown-field check is new in the validator and old in the schema:
+    machine.schema.json always closed these objects, and nothing read it, so a
+    field it forbids passed (the shipped K2 record carried three under
+    `constraints`). The schema is now read for exactly that.
+    """
+    errors = []
+    machine_id = machine.get("machine_id", "")
+    if not isinstance(machine_id, str) or not MACHINE_ID_RE.match(machine_id):
+        errors.append(f"{path.name}: {where}: malformed machine_id '{machine_id}'")
+
+    for field in ("make", "model", "process", "envelope_mm", "materials"):
+        if field not in machine:
+            errors.append(f"{path.name}: {where}: missing '{field}'")
+
+    envelope = machine.get("envelope_mm") or {}
+    for axis in ("x", "y", "z"):
+        value = envelope.get(axis)
+        if not isinstance(value, (int, float)) or value <= 0:
+            errors.append(f"{path.name}: {where}: envelope_mm.{axis} must be > 0")
+
+    if not (machine.get("source") or {}).get("citation"):
+        errors.append(
+            f"{path.name}: {where}: no source.citation. Capabilities are physical "
+            "facts about hardware; an uncited one is a guess wearing a number."
+        )
+
+    errors.extend(check_axis_calibration(path, where, machine))
+
+    throughput = machine.get("measured_throughput")
+    if throughput is not None:
+        rate = throughput.get("cubic_mm_per_hour")
+        if not isinstance(rate, (int, float)) or rate <= 0:
+            errors.append(
+                f"{path.name}: {where}: measured_throughput.cubic_mm_per_hour must be > 0")
+        if not throughput.get("how_measured"):
+            errors.append(
+                f"{path.name}: {where}: measured_throughput has no how_measured. "
+                "Set it only from a print you timed, and say how."
+            )
+
+    # check_axis_calibration has already named an axis the record should not have.
+    known = dict(machine)
+    if isinstance(known.get("axis_calibration"), dict):
+        known["axis_calibration"] = {axis: entry for axis, entry
+                                     in known["axis_calibration"].items()
+                                     if axis in ("x", "y", "z")}
+    errors.extend(f"{path.name}: {problem}"
+                  for problem in _v0_unknown_fields(schema, schema, known, where))
+    return errors
+
+
 def check_machines(path: Path) -> list:
     """Machines describe physical hardware, so the checks are about sourcing.
 
     The one that earns its place is `measured_throughput`: a rate with no
     `how_measured` is indistinguishable from a number somebody recalled, and
     it would silently become a print-time estimate the user trusts.
+
+    The file's own `schema_version` describes the file (owner, note, machines)
+    and is still 0. Each machine record carries its own, and that one is the
+    switch (ADR-0011): a version 0 record is checked by version 0's rules, a
+    version 1 record by version 1's, and any other version is refused by name.
+    One file may hold both.
     """
-    errors = []
     try:
-        doc = json.loads(path.read_text(encoding="utf-8"))
+        doc, duplicates, _ = _read_json(path)
+    except UnicodeDecodeError:
+        return [f"{path.name}: is not UTF-8 text"]
     except json.JSONDecodeError as exc:
         return [f"{path.name}: invalid JSON: {exc}"]
+    except RecursionError:
+        return [f"{path.name}: nests too deeply to read"]
+    except ValueError as exc:
+        return [f"{path.name}: cannot be read as JSON: {exc}"]
+    if not isinstance(doc, dict):
+        return [f"{path.name}: the top level is {_json_type(doc)}, not an object"]
 
+    errors = [f"{path.name}: the key {_shown(key)} appears twice in one object; a reader sees "
+              "the first value and the parser keeps the last, so the file says two things"
+              for key in duplicates]
     if doc.get("schema_version") != 0:
         errors.append(f"{path.name}: schema_version must be 0")
+    machines = doc.get("machines", [])
+    if not isinstance(machines, list):
+        return errors + [f"{path.name}: machines is {_json_type(machines)}, not an array"]
 
+    schema_v0 = json.loads((ROOT / "schema" / "machine.schema.json").read_text(encoding="utf-8"))
     seen = set()
-    for index, machine in enumerate(doc.get("machines", [])):
+    for index, machine in enumerate(machines):
         where = f"machines[{index}]"
-        machine_id = machine.get("machine_id", "")
-        if not MACHINE_ID_RE.match(machine_id):
-            errors.append(f"{path.name}: {where}: malformed machine_id '{machine_id}'")
-        elif machine_id in seen:
-            errors.append(f"{path.name}: {where}: duplicate machine_id '{machine_id}'")
-        seen.add(machine_id)
+        if not isinstance(machine, dict):
+            errors.append(f"{path.name}: {where}: is {_json_type(machine)}, not an object")
+            continue
+        machine_id = machine.get("machine_id")
+        if isinstance(machine_id, str) and MACHINE_ID_RE.match(machine_id):
+            if machine_id in seen:
+                errors.append(f"{path.name}: {where}: duplicate machine_id '{machine_id}'")
+            seen.add(machine_id)
 
-        for field in ("make", "model", "process", "envelope_mm", "materials"):
-            if field not in machine:
-                errors.append(f"{path.name}: {where}: missing '{field}'")
-
-        envelope = machine.get("envelope_mm") or {}
-        for axis in ("x", "y", "z"):
-            value = envelope.get(axis)
-            if not isinstance(value, (int, float)) or value <= 0:
-                errors.append(f"{path.name}: {where}: envelope_mm.{axis} must be > 0")
-
-        if not (machine.get("source") or {}).get("citation"):
-            errors.append(
-                f"{path.name}: {where}: no source.citation. Capabilities are physical "
-                "facts about hardware; an uncited one is a guess wearing a number."
-            )
-
-        errors.extend(check_axis_calibration(path, where, machine))
-
-        throughput = machine.get("measured_throughput")
-        if throughput is not None:
-            rate = throughput.get("cubic_mm_per_hour")
-            if not isinstance(rate, (int, float)) or rate <= 0:
-                errors.append(
-                    f"{path.name}: {where}: measured_throughput.cubic_mm_per_hour must be > 0")
-            if not throughput.get("how_measured"):
-                errors.append(
-                    f"{path.name}: {where}: measured_throughput has no how_measured. "
-                    "Set it only from a print you timed, and say how."
-                )
+        if "schema_version" not in machine:
+            errors.append(f"{path.name}: {where}: has no schema_version, so nothing says which "
+                          f"rules apply; this validator knows versions {MACHINE_VERSIONS}")
+            continue
+        version = machine["schema_version"]
+        if type(version) is not int:
+            errors.append(f"{path.name}: {where}: schema_version {_shown(version)} is "
+                          f"{_json_type(version)}, not an integer; this validator knows "
+                          f"versions {MACHINE_VERSIONS}")
+        elif version == 1:
+            errors.extend(check_machine_v1(path, where, machine))
+        elif version == 0:
+            errors.extend(check_machine_v0(path, where, machine, schema_v0))
+        else:
+            errors.append(f"{path.name}: {where}: schema_version {_shown(version)} is not a "
+                          f"version this validator knows (it knows {MACHINE_VERSIONS}); "
+                          "refusing rather than guessing which rules apply")
     return errors
 
 
@@ -1489,7 +1910,16 @@ def main() -> int:
     parser.add_argument("--write-v1-schema", action="store_true",
                         help="write schema/project.v1.schema.json from the version 1 tables "
                              "and exit")
+    parser.add_argument("--write-machine-v1-schema", action="store_true",
+                        help="write schema/machine.v1.schema.json from the machine record's "
+                             "version 1 tables and exit")
     args = parser.parse_args()
+
+    if args.write_machine_v1_schema:
+        target = ROOT / "schema" / "machine.v1.schema.json"
+        target.write_text(machine_schema_v1_text(), encoding="utf-8", newline="\n")
+        print(f"wrote {target.relative_to(ROOT).as_posix()}")
+        return 0
 
     if args.write_v1_schema:
         target = ROOT / "schema" / "project.v1.schema.json"

@@ -4,12 +4,16 @@
     python scripts/machines.py list
     python scripts/machines.py can-print --size 40x30x12 --material petg
     python scripts/machines.py can-print --size 40x30x12 --material petg --volume-mm3 9000
+    python scripts/machines.py fit --machine k2-plus --material pla --nozzle-mm 0.4 \
+        --layer-mm 0.2 --orientation xy
 
-Answers four questions per machine, each deterministic:
+can-print answers four questions per machine, each deterministic:
 
 * Fit - does the part fit the build envelope, in any axis-aligned orientation?
   A part that fails flat may fit stood on end, so all six permutations are
-  tried and the one that works is named.
+  tried and the one that works is named. A part that fits in none is still
+  refused, and is told how many pieces it would be cut into: a count, with no
+  cut positions and nothing added for joints.
 * Material - can the machine actually run it? Declared per machine.
 * Feature size - is the smallest declared feature above the machine's floor
   (an explicit min_feature_mm, else the nozzle diameter)?
@@ -20,6 +24,12 @@ Answers four questions per machine, each deterministic:
 Rotation here is axis-aligned only. Arbitrary orientations can fit parts that
 these six cannot, and finding them is a slicer's or a human's job.
 
+`fit` is a different question from the first one above: not whether a part
+goes on the bed, but what the machine's fit record (version 1 of the machine
+record, ADR-0011) holds for one material, nozzle, layer height and print
+orientation. Every number comes back unmeasured, valid or expired, and those
+are three answers, not two.
+
 Output is ASCII: these strings land in Windows consoles under cp1252.
 """
 from __future__ import annotations
@@ -27,7 +37,10 @@ from __future__ import annotations
 import argparse
 import itertools
 import json
+import math
 import sys
+from datetime import date
+from fractions import Fraction
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -72,6 +85,66 @@ def describe_orientation(permutation: tuple, part_mm: tuple) -> str:
         for dst, src in enumerate(permutation)
     )
     return f"rotated ({mapping})"
+
+
+SPLIT_ASSUMES = (
+    "a count, not a cut plan: straight cuts on a grid, every piece printed in "
+    "the same orientation, nothing added for joints. Where the cuts go, and "
+    "whether the part may be cut at all, is the design's question."
+)
+
+
+def pieces_along(size_mm: float, limit_mm: float) -> int:
+    """Whole pieces no longer than `limit_mm` that a length `size_mm` cuts into.
+
+    Counted on the decimal each number was written as, not on its binary
+    float: 2.1 / 0.7 is 3.0000000000000004 as floats, and rounding that up
+    says four pieces where there are three.
+    """
+    return max(1, math.ceil(Fraction(str(size_mm)) / Fraction(str(limit_mm))))
+
+
+def split_cuts(part_mm: tuple, envelope: dict) -> tuple:
+    """How many pieces a part that fits in no orientation would be cut into.
+
+    Returns (permutation, cuts). `permutation` is the orientation the count is
+    made in, in fit_orientation's form: permutation[axis] is the index of the
+    part dimension laid along that bed axis. `cuts` is three whole numbers,
+    the pieces along bed x, y and z; their product is the piece count.
+
+    The orientation is the one of the six that needs the fewest pieces.
+    """
+    limits = (envelope["x"], envelope["y"], envelope["z"])
+    best = None
+    for permutation in itertools.permutations(range(3)):
+        cuts = tuple(
+            pieces_along(part_mm[permutation[axis]], limits[axis])
+            for axis in range(3)
+        )
+        # Strictly fewer, so a tie keeps the earlier orientation and "as
+        # modelled", which permutations() yields first, wins one.
+        if best is None or math.prod(cuts) < math.prod(best[1]):
+            best = (permutation, cuts)
+    return best
+
+
+def splitting(part_mm: tuple, envelope: dict, fits: bool) -> dict:
+    """The splitting answer of can-print (ADR-0011).
+
+    A part that fits needs no split, and says so. One that fits in no
+    orientation gets a piece count and what that count assumes. It is never a
+    reason to call the part printable: the blocker stays.
+    """
+    if fits:
+        return {"needed": False, "pieces": 1}
+    permutation, cuts = split_cuts(part_mm, envelope)
+    return {
+        "needed": True,
+        "pieces": math.prod(cuts),
+        "cuts": dict(zip(AXIS_NAMES, cuts)),
+        "orientation": describe_orientation(permutation, part_mm),
+        "assumes": SPLIT_ASSUMES,
+    }
 
 
 def feature_floor_mm(machine: dict) -> float | None:
@@ -153,6 +226,7 @@ def evaluate(machine: dict, part_mm: tuple, material: str | None,
         "can_print": not blockers,
         "blockers": blockers,
         "notes": notes,
+        "splitting": splitting(part_mm, machine["envelope_mm"], permutation is not None),
         "time": estimate_hours(machine, volume_mm3),
     }
 
@@ -248,8 +322,17 @@ def calibration_state(machine: dict) -> dict:
                       "mix material with machine error under the material's name.",
         }
 
-    verified = sorted(calibration)
-    missing = [a for a in ("x", "y", "z") if a not in calibration]
+    # Only the three axes. From version 1 of the record axis_calibration also
+    # holds `skew`, which is an angle between two axes and has no residual_pct.
+    verified = [a for a in AXIS_NAMES if a in calibration]
+    if not verified:
+        return {
+            "state": "unknown",
+            "axes": [],
+            "reason": "no axis scale recorded. A shrinkage figure measured here would "
+                      "mix material with machine error under the material's name.",
+        }
+    missing = [a for a in AXIS_NAMES if a not in calibration]
     if missing:
         return {
             "state": "partial",
@@ -267,7 +350,132 @@ def calibration_state(machine: dict) -> dict:
     }
 
 
-def render_list(machines: list) -> None:
+def skew_state(machine: dict) -> dict:
+    """The skew this machine's record holds, by plane.
+
+    A plane that is absent was not measured. A plane whose angle is 0 was
+    measured and found square. The two are different answers and are kept apart.
+    `corrected_by` is the name the printer's firmware saved a correction under,
+    or None: a start G-code has to load it, so a recorded correction says what
+    is available, not what a given print used.
+    """
+    skew = (machine.get("axis_calibration") or {}).get("skew") or {}
+    planes = {
+        plane: {
+            "angle_deg": entry["angle_deg"],
+            "measured_on": entry["measured_on"],
+            "corrected_by": (entry.get("correction") or {}).get("firmware_profile"),
+        }
+        for plane, entry in skew.items()
+    }
+    return {"state": "measured" if planes else "unmeasured", "planes": planes}
+
+
+FIT_GRADES = ("press", "snug", "sliding", "loose")
+FIT_NUMBERS = ("outer_offset", "inner_offset", *(f"clearance.{grade}" for grade in FIT_GRADES))
+
+
+def _fit_number(measurement: dict | None, today: date) -> dict:
+    """One number of a fit entry, as a reader may use it on the day `today`.
+
+    `value_mm` is the number only while it is valid. Past its valid_until the
+    number moves to `expired_value_mm` and `value_mm` is None, so a reader that
+    takes `value_mm` without looking at the state cannot use an expired number.
+    """
+    if measurement is None:
+        return {"state": "unmeasured", "value_mm": None}
+    expired = today > date.fromisoformat(measurement["valid_until"])
+    answer = {
+        "state": "expired" if expired else "valid",
+        "value_mm": None if expired else measurement["value_mm"],
+        "measured_on": measurement["measured_on"],
+        "valid_until": measurement["valid_until"],
+        "how_measured": measurement["how_measured"],
+    }
+    if expired:
+        answer["expired_value_mm"] = measurement["value_mm"]
+    return answer
+
+
+def fit_lookup(machine: dict, material: str, nozzle_diameter_mm: float,
+               layer_height_mm: float, orientation: str, today: date) -> dict:
+    """The fit this machine's record holds for one key, as of `today`.
+
+    The key is the one the record is kept by: material, nozzle, layer height
+    and the plane the fitted cross-section is printed in. `today` is an
+    argument, never read from the clock here, so the same question on the same
+    day has the same answer.
+
+    Every number comes back in one of three states: "unmeasured" (nobody has
+    measured it, which is not a clearance of zero), "valid", or "expired"
+    (measured, and past the day it was to be trusted until). A version 0
+    record has no fit block, so every number of it is unmeasured.
+    """
+    def same(a, b) -> bool:
+        return math.isclose(float(a), float(b), rel_tol=0.0, abs_tol=1e-9)
+
+    found = None
+    for entry in machine.get("fit") or []:
+        if (entry["material"] == material and entry["orientation"] == orientation
+                and same(entry["nozzle_diameter_mm"], nozzle_diameter_mm)
+                and same(entry["layer_height_mm"], layer_height_mm)):
+            found = entry
+            break
+
+    numbers = {}
+    for name in FIT_NUMBERS:
+        measurement = None
+        if found is not None:
+            holder, _, grade = name.partition(".")
+            measurement = found[holder][grade] if grade else found[holder]
+        numbers[name] = _fit_number(measurement, today)
+    return {
+        "machine_id": machine["machine_id"],
+        "key": {"material": material, "nozzle_diameter_mm": nozzle_diameter_mm,
+                "layer_height_mm": layer_height_mm, "orientation": orientation},
+        "as_of": today.isoformat(),
+        "state": "unmeasured" if found is None else "measured",
+        "numbers": numbers,
+    }
+
+
+def fit_summary(machine: dict, today: date) -> str:
+    """One line on what the fit block holds, as of `today`."""
+    entries = machine.get("fit") or []
+    if not entries:
+        return "not measured"
+    states = [
+        number["state"]
+        for entry in entries
+        for number in fit_lookup(machine, entry["material"], entry["nozzle_diameter_mm"],
+                                 entry["layer_height_mm"], entry["orientation"],
+                                 today)["numbers"].values()
+    ]
+    return (f"{len(entries)} key(s) measured; {states.count('valid')} number(s) valid, "
+            f"{states.count('expired')} expired as of {today.isoformat()}")
+
+
+def render_fit(answer: dict) -> None:
+    key = answer["key"]
+    print(f"  {answer['machine_id']}: {key['material']}, {key['nozzle_diameter_mm']} mm nozzle, "
+          f"{key['layer_height_mm']} mm layers, printed in {key['orientation']}, "
+          f"as of {answer['as_of']}")
+    if answer["state"] == "unmeasured":
+        print("       no fit has been measured for this key. That is not a clearance of zero.")
+        return
+    for name, number in answer["numbers"].items():
+        if number["state"] == "unmeasured":
+            print(f"       {name:<18} not measured")
+        elif number["state"] == "expired":
+            print(f"       {name:<18} EXPIRED on {number['valid_until']} "
+                  f"(was {number['expired_value_mm']} mm, measured {number['measured_on']}); "
+                  "measure it again before using it")
+        else:
+            print(f"       {name:<18} {number['value_mm']} mm "
+                  f"(measured {number['measured_on']}, valid until {number['valid_until']})")
+
+
+def render_list(machines: list, today: date) -> None:
     for machine in machines:
         envelope = machine["envelope_mm"]
         print(f"  {machine['machine_id']:<20} {machine['make']} {machine['model']} "
@@ -278,6 +486,13 @@ def render_list(machines: list) -> None:
         print("       throughput: "
               + (f"{throughput['cubic_mm_per_hour']} mm3/h (measured)" if throughput
                  else "not measured - print time requires slicing"))
+        skew = skew_state(machine)
+        print("       skew: " + ("; ".join(
+            f"{plane} {entry['angle_deg']} deg, measured {entry['measured_on']}, "
+            + (f"corrected by firmware profile '{entry['corrected_by']}' when a print loads it"
+               if entry["corrected_by"] else "not corrected")
+            for plane, entry in skew["planes"].items()) or "not measured"))
+        print(f"       fit: {fit_summary(machine, today)}")
         if "TODO(source)" in (machine.get("source") or {}).get("citation", ""):
             print("       !! citation carries a TODO(source): some values are placeholders")
 
@@ -290,6 +505,12 @@ def render_results(results: list) -> None:
             print(f"    ok   {note}")
         for blocker in result["blockers"]:
             print(f"    NO   {blocker}")
+        split = result["splitting"]
+        if split["needed"]:
+            cuts = split["cuts"]
+            print(f"    split {split['pieces']} piece(s): {cuts['x']} x {cuts['y']} x "
+                  f"{cuts['z']} along bed x, y, z, part {split['orientation']}")
+            print(f"          {split['assumes']}")
         time = result["time"]
         if time["known"]:
             print(f"    time ~{time['hours']:.1f} h - {time['caveat']}")
@@ -301,7 +522,7 @@ def render_results(results: list) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Which of your machines can make this, and what stops the others.")
-    parser.add_argument("command", choices=["list", "can-print"])
+    parser.add_argument("command", choices=["list", "can-print", "fit"])
     parser.add_argument("--machines", type=Path, default=DEFAULT_MACHINES)
     parser.add_argument("--size", help="part bounding box, XxYxZ in mm")
     parser.add_argument("--from-sidecar", type=Path, default=None,
@@ -310,17 +531,50 @@ def main() -> int:
     parser.add_argument("--min-feature-mm", type=float, default=None)
     parser.add_argument("--volume-mm3", type=float, default=None,
                         help="part volume; used only when a machine has measured throughput")
+    parser.add_argument("--machine", help="fit: the machine_id to look up")
+    parser.add_argument("--nozzle-mm", type=float, default=None, help="fit: nozzle diameter")
+    parser.add_argument("--layer-mm", type=float, default=None, help="fit: layer height")
+    parser.add_argument("--orientation", choices=["xy", "xz", "yz"],
+                        help="fit: the plane the fitted cross-section is printed in")
+    parser.add_argument("--today", type=date.fromisoformat, default=None,
+                        help="the day to judge a fit measurement's valid_until against, "
+                             "YYYY-MM-DD; today when left out")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
 
     machines = load_machines(args.machines)
+    # The one place the clock is read. Everything below is given the day.
+    today = args.today or date.today()
 
     if args.command == "list":
         if args.json:
             print(json.dumps(machines, indent=2))
         else:
-            render_list(machines)
+            render_list(machines, today)
         return 0
+
+    if args.command == "fit":
+        wanted = {"--machine": args.machine, "--material": args.material,
+                  "--nozzle-mm": args.nozzle_mm, "--layer-mm": args.layer_mm,
+                  "--orientation": args.orientation}
+        absent = [flag for flag, value in wanted.items() if value is None]
+        if absent:
+            print(f"fit needs {', '.join(absent)}: a fit is kept per machine, material, "
+                  "nozzle, layer height and orientation, and none of them is guessed",
+                  file=sys.stderr)
+            return 2
+        machine = next((m for m in machines if m["machine_id"] == args.machine), None)
+        if machine is None:
+            print(f"no machine '{args.machine}' in {args.machines}", file=sys.stderr)
+            return 2
+        answer = fit_lookup(machine, args.material, args.nozzle_mm, args.layer_mm,
+                            args.orientation, today)
+        if args.json:
+            print(json.dumps(answer, indent=2))
+        else:
+            render_fit(answer)
+        usable = [n for n in answer["numbers"].values() if n["state"] == "valid"]
+        return 0 if usable else 1
 
     if args.size and args.from_sidecar:
         print("give --size or --from-sidecar, not both: they are two answers to "

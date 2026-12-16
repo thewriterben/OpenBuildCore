@@ -71,6 +71,10 @@ python scripts/machines.py can-print --size 40x30x12 --material petg --volume-mm
 [CAN PRINT] Example Bench FDM  (example-bench-fdm)
     ok   fits as modelled (40.0 x 30.0 x 12.0 mm)
     time ~0.6 h - pre-slicing triage only: bulk volume over one measured rate, ...
+
+[CAN PRINT] Example Small FDM (synthetic)  (example-small-fdm)
+    ok   fits as modelled (40.0 x 30.0 x 12.0 mm)
+    time unknown: no measured throughput on this machine - print time requires slicing
 ```
 
 The K2 fits it and still won't estimate a time, because those are separate
@@ -90,6 +94,43 @@ number with no provenance and would be read as a measurement (ADR-0005).
 Fit is tried in all six axis-aligned orientations and the one that works is
 named — a part that fails flat often fits stood on end. `machines.py list`
 shows what you own.
+
+A part that fits in none of the six is still refused, and is told how many
+pieces it would be cut into:
+
+```
+python scripts/machines.py can-print --size 240x240x10 --material pla
+```
+
+```
+[CANNOT] Example Bench FDM  (example-bench-fdm)
+    NO   does not fit: part 240.0 x 240.0 x 10.0 mm vs envelope 220 x 220 x 250 mm, in any axis-aligned orientation
+    split 2 piece(s): 2 x 1 x 1 along bed x, y, z, part rotated (part x -> bed x, part z -> bed y, part y -> bed z)
+          a count, not a cut plan: straight cuts on a grid, every piece printed in the same orientation, nothing added for joints. Where the cuts go, and whether the part may be cut at all, is the design's question.
+```
+
+The count is made in the orientation that needs the fewest pieces: this plate
+is four pieces lying flat and two stood on edge. It is not a way to print the
+part, so the answer stays `CANNOT` (ADR-0011).
+
+### What the printer measures true, and what fits
+
+```
+python scripts/machines.py fit --machine k2-plus --material pla --nozzle-mm 0.4 --layer-mm 0.2 --orientation xy
+```
+
+A version 1 machine record (ADR-0011) carries two more measured things. `skew`,
+inside `axis_calibration`, is how far a plane's two axes are off square, with
+its date, its method and the firmware profile that corrects it. `fit` is the
+printer fit record: per material, nozzle, layer height and print orientation,
+an offset for outer and for inner features and a clearance for press, snug,
+sliding and loose fits, each with how it was measured, when, and its last
+valid day.
+
+Every fit number has three possible answers, and they are kept apart:
+**unmeasured** (which is not a clearance of zero), **valid**, and **expired**.
+An expired number is never handed back as a value. No fit has been measured
+on any machine in the example file, so the command above says so and exits 1.
 
 ### Judging an actual design, not a typed guess
 
@@ -122,9 +163,9 @@ twice the clearance plus twice the wall while looking entirely plausible.
 - **Version 1 projects** (ADR-0008) are read the same way, with three additions (ADR-0009). A part may be met by an alternate the bill of materials allows. An optional line is reported but never holds a build up. The filament the printed parts need is listed by material class and matched to spools by their OpenPartsCore identity. How much filament a print takes is not estimated yet, so a spool in stock only means the class is held.
 - **Matching** allocates owned stock to requirements **exclusively**: one unit satisfies at most one requirement. A single ESP32 cannot be both nodes of a two-node mesh.
 - **Suggestions** for a missing capability are found by **searching the registry**, so they improve as the registry grows. No hand-maintained lists.
-- **Machines** (`example/machines.json`) are owned state like inventory, with fields named to match Project BINGO's machine record so one can be handed to a node without translation. Every capability needs a citation; a throughput needs a `how_measured`.
+- **Machines** (`example/machines.json`) are owned state like inventory, with fields named to match Project BINGO's machine record so one can be handed to a node without translation. Every capability needs a citation; a throughput needs a `how_measured`. Each machine says which version of the record it is: version 1 adds the skew and the fit record, and a version 0 record is still read as version 0.
 
-`python scripts/validate.py` checks all three, and refuses a machine whose rate has no method attached.
+`python scripts/validate.py` checks all three, and refuses a machine whose rate has no method attached, a fit measurement with no method or no date, and a field the machine's version of the record does not have.
 
 ## Where it sits
 

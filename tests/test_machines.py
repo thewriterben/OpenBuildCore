@@ -4,6 +4,8 @@ The point of most of these is that a check refuses rather than guesses: an
 unmeasured machine yields no time estimate, and a placeholder envelope fails
 loudly instead of passing on a number nobody sourced.
 """
+import contextlib
+import io
 import json
 import sys
 import tempfile
@@ -56,6 +58,116 @@ class FitTests(unittest.TestCase):
     def test_orientation_is_described_not_just_asserted(self):
         text = machines.describe_orientation((2, 1, 0), (240, 30, 12))
         self.assertIn("part z -> bed x", text)
+
+
+class SplittingTests(unittest.TestCase):
+    """can-print's splitting answer (ADR-0011): a piece count for a part that
+    fits in no orientation, and never a reason to call that part printable."""
+
+    SMALL = dict(BENCH, machine_id="small", envelope_mm={"x": 180, "y": 180, "z": 180})
+
+    def answer(self, machine, part_mm, material="pla"):
+        return machines.evaluate(machine, part_mm, material, None, None)
+
+    def test_a_part_that_fits_needs_no_split_and_says_so(self):
+        result = self.answer(BENCH, (40, 30, 12))
+        self.assertTrue(result["can_print"])
+        self.assertEqual({"needed": False, "pieces": 1}, result["splitting"])
+
+    def test_a_part_that_fits_only_stood_on_end_needs_no_split(self):
+        result = self.answer(BENCH, (240, 30, 12))
+        self.assertTrue(result["can_print"])
+        self.assertFalse(result["splitting"]["needed"])
+
+    def test_a_part_too_big_is_still_refused_and_gets_a_count(self):
+        result = self.answer(BENCH, (400, 30, 12))
+        self.assertFalse(result["can_print"], "a count is not a way to print it")
+        self.assertIn("does not fit", result["blockers"][0])
+        split = result["splitting"]
+        self.assertTrue(split["needed"])
+        self.assertEqual(2, split["pieces"])
+        self.assertEqual({"x": 2, "y": 1, "z": 1}, split["cuts"])
+        self.assertIn("as modelled", split["orientation"])
+        self.assertIn("nothing added for joints", split["assumes"])
+        self.assertIn("not a cut plan", split["assumes"])
+
+    def test_the_count_is_made_in_the_orientation_that_needs_fewest_pieces(self):
+        """240 x 240 x 10 on a 220 x 220 x 250 envelope: four pieces as
+        modelled, two with the plate stood on edge."""
+        permutation, cuts = machines.split_cuts((240, 240, 10), BENCH["envelope_mm"])
+        self.assertEqual((2, 1, 1), cuts)
+        self.assertEqual(1, permutation[2], "a 240 mm side must stand along z")
+        split = self.answer(BENCH, (240, 240, 10))["splitting"]
+        self.assertEqual(2, split["pieces"])
+        self.assertIn("rotated", split["orientation"])
+
+    def test_a_tie_between_orientations_keeps_the_part_as_modelled(self):
+        permutation, cuts = machines.split_cuts((240, 240, 240), self.SMALL["envelope_mm"])
+        self.assertEqual((0, 1, 2), permutation)
+        self.assertEqual((2, 2, 2), cuts)
+
+    def test_two_machines_give_two_counts_for_one_part(self):
+        part = (240, 240, 10)
+        self.assertEqual(2, self.answer(BENCH, part)["splitting"]["pieces"])
+        self.assertEqual(4, self.answer(self.SMALL, part)["splitting"]["pieces"])
+
+    def test_an_exact_multiple_of_the_limit_is_not_overcounted(self):
+        """Rounding the float quotient up says four for 2.1 over 0.7."""
+        self.assertEqual(3, machines.pieces_along(2.1, 0.7))
+        self.assertEqual(2, machines.pieces_along(440, 220))
+        self.assertEqual(2, machines.pieces_along(440.0, 220))
+        for tenths in range(1, 4001):
+            limit = tenths / 10
+            for count in range(1, 7):
+                size = round(count * limit, 2)
+                self.assertEqual(count, machines.pieces_along(size, limit), (size, limit))
+
+    def test_a_hair_over_the_limit_is_one_more_piece(self):
+        self.assertEqual(1, machines.pieces_along(220, 220))
+        self.assertEqual(2, machines.pieces_along(220.01, 220))
+        self.assertEqual(3, machines.pieces_along(440.01, 220))
+        self.assertEqual(1, machines.pieces_along(0.01, 220))
+
+    def test_every_piece_of_the_count_fits_and_one_fewer_would_not(self):
+        for machine in (BENCH, self.SMALL, UNMEASURED):
+            limits = tuple(machine["envelope_mm"][axis] for axis in ("x", "y", "z"))
+            for part in ((310, 310, 10), (400, 30, 12), (900, 610, 305), (301, 301, 301)):
+                with self.subTest(machine=machine["machine_id"], part=part):
+                    self.assertIsNone(machines.fit_orientation(part, machine["envelope_mm"]))
+                    permutation, cuts = machines.split_cuts(part, machine["envelope_mm"])
+                    self.assertGreaterEqual(machines.math.prod(cuts), 2)
+                    for axis in range(3):
+                        length = part[permutation[axis]]
+                        self.assertLessEqual(length / cuts[axis], limits[axis])
+                        if cuts[axis] > 1:
+                            self.assertGreater(length / (cuts[axis] - 1), limits[axis])
+
+    def test_a_split_does_not_hide_the_other_blockers(self):
+        result = self.answer(BENCH, (400, 30, 12), material="asa")
+        self.assertEqual(2, len(result["blockers"]))
+        self.assertTrue(result["splitting"]["needed"])
+
+    def test_the_shipped_machines_answer_with_a_count(self):
+        shipped = machines.load_machines(ROOT / "example" / "machines.json")
+        pieces = {
+            machine["machine_id"]: self.answer(machine, (240, 240, 10))["splitting"]["pieces"]
+            for machine in shipped
+        }
+        self.assertEqual(
+            {"k2-plus": 1, "example-bench-fdm": 2, "example-small-fdm": 4}, pieces)
+
+    def test_the_printed_answer_names_the_count_only_where_one_is_needed(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            machines.render_results([
+                self.answer(BENCH, (40, 30, 12)),
+                self.answer(self.SMALL, (240, 240, 10)),
+            ])
+        text = out.getvalue()
+        self.assertEqual(1, text.count("split "))
+        self.assertIn("split 4 piece(s): 2 x 2 x 1 along bed x, y, z", text)
+        self.assertIn("nothing added for joints", text)
+        text.encode("ascii")
 
 
 class MaterialAndFeatureTests(unittest.TestCase):
@@ -155,7 +267,11 @@ class ShippedMachinesTests(unittest.TestCase):
         schema = json.loads(
             (ROOT / "schema" / "machine.schema.json").read_text(encoding="utf-8"))
         required = schema["required"]
+        # That schema describes a version 0 record. A version 1 record is held
+        # to the generated one, whole, in test_machine_v1.py.
         for machine in self.machines:
+            if machine["schema_version"] != 0:
+                continue
             for field in required:
                 self.assertIn(field, machine, f"{machine['machine_id']} lacks {field}")
 
