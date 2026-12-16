@@ -42,10 +42,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import machines as machines_lib  # noqa: E402
 import sourcing as sourcing_lib  # noqa: E402
+import store  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_PARTS = ROOT.parent / "OpenPartsCore"
-DEFAULT_INVENTORY = ROOT / "example" / "inventory.json"
+DEFAULT_INVENTORY = store.EXAMPLE["inventory"]
 
 
 def load_registry(parts_dir: Path) -> dict:
@@ -594,12 +595,18 @@ def main() -> int:
         choices=["what-can-i-build", "gaps", "inventory", "shopping-list", "sourcing"],
     )
     parser.add_argument("project", nargs="?", default=None)
-    parser.add_argument("--inventory", type=Path, default=DEFAULT_INVENTORY)
+    parser.add_argument(
+        "--inventory", type=Path, default=None,
+        help="what you own; left out, the inventory in the store OBC_STORE names, "
+             "else the shipped example",
+    )
     parser.add_argument("--parts", type=Path, default=DEFAULT_PARTS)
     parser.add_argument(
-        "--machines", type=Path, default=machines_lib.DEFAULT_MACHINES,
-        help="machines you own; made parts are checked against these. Absent "
-             "means made parts report 'unknown', never 'cannot'.",
+        "--machines", type=Path, default=None,
+        help="machines you own; made parts are checked against these. Left out, "
+             "the machines file in the store OBC_STORE names, else the shipped "
+             "example. A file that is absent means made parts report 'unknown', "
+             "never 'cannot'.",
     )
     parser.add_argument("--json", action="store_true", help="machine-readable output")
     parser.add_argument(
@@ -631,8 +638,19 @@ def main() -> int:
     )
     args = parser.parse_args()
 
+    try:
+        inventory_source = store.resolve("inventory", args.inventory)
+        machines_source = store.resolve("machines", args.machines)
+    except store.StoreError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    # On stderr, so what a command prints to redirect or to parse is unchanged.
+    notice = store.example_notice(inventory_source, machines_source)
+    if notice:
+        print(notice, file=sys.stderr)
+
     registry = load_registry(args.parts)
-    owned = load_inventory(args.inventory, registry)
+    owned = load_inventory(inventory_source.path, registry)
     try:
         projects = load_projects(ROOT / "data" / "projects")
     except ValueError as exc:
@@ -641,8 +659,8 @@ def main() -> int:
         # calls it too, and the MCP library turns an Exception into a tool error
         # but lets SystemExit end the server.
         raise SystemExit(str(exc)) from None
-    machines = (machines_lib.load_machines(args.machines)
-                if args.machines.exists() else None)
+    machines = (machines_lib.load_machines(machines_source.path)
+                if machines_source.path.exists() else None)
 
     if args.command == "inventory":
         payload = [

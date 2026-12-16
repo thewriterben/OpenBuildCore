@@ -3,6 +3,10 @@
 
     python scripts/validate.py [--parts <dir>] [--inventory <file>] [--machines <file>]
 
+The inventory and the machines file are the ones in the user's store
+(OBC_STORE, ADR-0013) unless a flag names another. With neither, they are the
+examples shipped here, and a note on stderr says so.
+
 Structure is the easy half. The half that matters is **referential integrity**:
 
 * a `part_id` no registry entry provides is a typo that will read as a gap
@@ -34,6 +38,8 @@ import re
 import sys
 from datetime import date
 from pathlib import Path
+
+import store
 
 ROOT = Path(__file__).resolve().parent.parent
 ID_RE = re.compile(r"^(boards|electronic|mechanical|material)/[a-z0-9][a-z0-9._-]*$")
@@ -1905,8 +1911,12 @@ def check_machines(path: Path) -> list:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--parts", type=Path, default=ROOT.parent / "OpenPartsCore")
-    parser.add_argument("--inventory", type=Path, default=ROOT / "example" / "inventory.json")
-    parser.add_argument("--machines", type=Path, default=ROOT / "example" / "machines.json")
+    parser.add_argument("--inventory", type=Path, default=None,
+                        help="left out: the inventory in the store OBC_STORE names, else "
+                             "the shipped example")
+    parser.add_argument("--machines", type=Path, default=None,
+                        help="left out: the machines file in the store OBC_STORE names, "
+                             "else the shipped example")
     parser.add_argument("--write-v1-schema", action="store_true",
                         help="write schema/project.v1.schema.json from the version 1 tables "
                              "and exit")
@@ -1927,6 +1937,16 @@ def main() -> int:
         print(f"wrote {target.relative_to(ROOT).as_posix()}")
         return 0
 
+    try:
+        inventory = store.resolve("inventory", args.inventory)
+        machines = store.resolve("machines", args.machines)
+    except store.StoreError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    notice = store.example_notice(inventory, machines)
+    if notice:
+        print(notice, file=sys.stderr)
+
     ids, capabilities = load_registry(args.parts)
     failures = []
 
@@ -1937,13 +1957,13 @@ def main() -> int:
     for path in projects:
         failures.extend(check_project(path, ids, capabilities))
 
-    if args.inventory.exists():
-        failures.extend(check_inventory(args.inventory, ids))
+    if inventory.path.exists():
+        failures.extend(check_inventory(inventory.path, ids))
     machine_count = 0
-    if args.machines.exists():
-        failures.extend(check_machines(args.machines))
+    if machines.path.exists():
+        failures.extend(check_machines(machines.path))
         machine_count = len(
-            json.loads(args.machines.read_text(encoding="utf-8")).get("machines", []))
+            json.loads(machines.path.read_text(encoding="utf-8")).get("machines", []))
 
     for failure in failures:
         print(f"FAIL {failure}")

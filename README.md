@@ -164,6 +164,23 @@ than falling back to the part *envelope* — that is the thing that goes inside
 the enclosure, not the thing that gets printed, and using it would be wrong by
 twice the clearance plus twice the wall while looking entirely plausible.
 
+### Your own records, in one folder
+
+Everything above read `example/`, and said so on stderr: `note: reading example data, not a user's store`. Your own machines and inventory live in a **store**: one folder, named by the environment variable `OBC_STORE` (ADR-0013).
+
+```
+python scripts/store.py init <folder>            # an empty, valid store; the folder must be new or empty
+python scripts/store.py copy-example-machine example-small-fdm --measurements drop --store <folder>
+python scripts/store.py export <archive.zip> --store <folder>
+python scripts/store.py restore <archive.zip> <another-folder>
+```
+
+`init` writes a marker (`store.json`) and an inventory with no items. It copies nothing from `example/`: a new store owns no parts and declares no machines. `copy-example-machine` is the one way a shipped record gets in, and it makes you say whether that record's measurements come with it (`keep`) or are left unmeasured (`drop`), because a measured calibration describes one particular machine.
+
+With `OBC_STORE` set, `advisor.py`, `machines.py`, `validate.py` and the MCP server read `machines.json` and `inventory.json` from that folder, and `export` and `copy-example-machine` need no `--store`. A store that is not where `OBC_STORE` says is refused; it is never answered from the example. `OBC_MACHINES` and `OBC_INVENTORY` still name one file each when no store is configured, and either of them set beside `OBC_STORE` is refused.
+
+`export` writes every file in the store to one zip with `export-list.json`, a list of each file's size and SHA-256. `restore` rebuilds the store in a new or empty folder and refuses, before writing anything: an entry whose path would leave the folder (an absolute path, `..`, a drive letter), a file the list does not name, and a file that does not match its hash. The list shows damage; it is not a signature.
+
 ## How it works
 
 - **Inventory** (`example/inventory.json`) is a list of `part_id` + `qty`. Every id must exist in [OpenPartsCore](https://github.com/thewriterben/OpenPartsCore) — inventory that can't be resolved is refused rather than half-understood.

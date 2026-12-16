@@ -11,7 +11,24 @@ claude mcp add openbuildcore --scope user -- python -m obc_mcp.server
 
 Verified connected against a real client, not just imported.
 
-Environment: `OBC_INVENTORY` (default `example/inventory.json`), `OBC_MACHINES` (default `example/machines.json`), `OPC_DIR` (default `../OpenPartsCore`).
+Environment: `OBC_STORE`, the full path of the user's store, the folder that holds `machines.json` and `inventory.json` (ADR-0013; make one with `python scripts/store.py init <folder>`). `OPC_DIR` (default `../OpenPartsCore`). `OBC_INVENTORY` and `OBC_MACHINES` still name one file each when no store is configured; either of them set beside `OBC_STORE` is refused. With none of them set the server reads `example/inventory.json` and `example/machines.json`.
+
+## Whose data an answer is about
+
+Every answer that read the inventory or the machines carries a `data_source` block, so a caller can tell the user's records from the shipped example without knowing how the server was started:
+
+```
+"data_source": {
+  "inventory": {"path": "...", "origin": "example", "example": true, "present": true},
+  "machines":  {"path": "...", "origin": "example", "example": true, "present": true},
+  "example_data": true,
+  "note": "This was computed from the example files shipped with OpenBuildCore. They are not the user's records: ..."
+}
+```
+
+`origin` is `store`, `variable` or `example`. `example_data` is true when any file read is the shipped example, and `note` is then a sentence saying so; otherwise `note` is null. `present` is false for a store with no machines file, which means no machines are declared and is answered with an empty list. A store that is not where `OBC_STORE` says is a tool error, never an answer from the example.
+
+To carry the block, `inventory`, `what_can_i_build`, `list_machines` and `can_print` return an object (`data_source` plus `items`, `results` or `machines`) where they used to return a bare list. The other tools already returned an object and gain the key. `list_projects` reads no user data and is unchanged.
 
 ## Tools
 
