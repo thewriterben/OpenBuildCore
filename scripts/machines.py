@@ -30,6 +30,10 @@ record, ADR-0011) holds for one material, nozzle, layer height and print
 orientation. Every number comes back unmeasured, valid or expired, and those
 are three answers, not two.
 
+The machines file is the one in the user's store (OBC_STORE, ADR-0013) unless
+--machines names another. With neither, it is the example shipped here, and
+a note on stderr says so.
+
 Output is ASCII: these strings land in Windows consoles under cp1252.
 """
 from __future__ import annotations
@@ -43,8 +47,10 @@ from datetime import date
 from fractions import Fraction
 from pathlib import Path
 
+import store
+
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_MACHINES = ROOT / "example" / "machines.json"
+DEFAULT_MACHINES = store.EXAMPLE["machines"]
 
 AXIS_NAMES = ("x", "y", "z")
 
@@ -523,7 +529,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="Which of your machines can make this, and what stops the others.")
     parser.add_argument("command", choices=["list", "can-print", "fit"])
-    parser.add_argument("--machines", type=Path, default=DEFAULT_MACHINES)
+    parser.add_argument("--machines", type=Path, default=None,
+                        help="the machines file; left out, the one in the store "
+                             "OBC_STORE names, else the shipped example")
     parser.add_argument("--size", help="part bounding box, XxYxZ in mm")
     parser.add_argument("--from-sidecar", type=Path, default=None,
                         help="take size and volume from an OpenDesignCore provenance record")
@@ -542,7 +550,15 @@ def main() -> int:
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
 
-    machines = load_machines(args.machines)
+    try:
+        source = store.resolve("machines", args.machines)
+    except store.StoreError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    notice = store.example_notice(source)
+    if notice:
+        print(notice, file=sys.stderr)
+    machines = load_machines(source.path)
     # The one place the clock is read. Everything below is given the day.
     today = args.today or date.today()
 
@@ -565,7 +581,7 @@ def main() -> int:
             return 2
         machine = next((m for m in machines if m["machine_id"] == args.machine), None)
         if machine is None:
-            print(f"no machine '{args.machine}' in {args.machines}", file=sys.stderr)
+            print(f"no machine '{args.machine}' in {source.path}", file=sys.stderr)
             return 2
         answer = fit_lookup(machine, args.material, args.nozzle_mm, args.layer_mm,
                             args.orientation, today)

@@ -12,9 +12,16 @@ do would poison every answer downstream.
 
 The package is named `obc_mcp`, not `mcp`, because the latter shadows the SDK.
 
+The inventory and the machines file are found by `scripts/store.py`
+(ADR-0013): in the user's store when OBC_STORE names one, else the example
+files shipped here. Every answer computed from either carries `data_source`,
+which gives each file's path and says whether it is example data. An agent
+must read it before telling a person what they own: with nothing configured
+the answer describes the example, not them.
+
 Run:
     python -m obc_mcp.server
-    OBC_INVENTORY=<file> OPC_DIR=<dir> python -m obc_mcp.server
+    OBC_STORE=<folder> OPC_DIR=<dir> python -m obc_mcp.server
 
 Requires:  pip install -r obc_mcp/requirements.txt
 """
@@ -29,6 +36,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import advisor  # noqa: E402
 import machines as machines_lib  # noqa: E402
+import store  # noqa: E402
 
 try:
     # SDK 2.x. `mcp.server.fastmcp` was the 1.x entry point and no longer
@@ -47,8 +55,22 @@ except ImportError as exc:  # pragma: no cover
 server = MCPServer("openbuildcore")
 
 
+def _source(kind: str) -> store.Source:
+    try:
+        return store.resolve(kind)
+    except store.StoreError as exc:
+        # The MCP library turns an Exception into a tool error, so a store that
+        # is misconfigured reaches the caller as the refusal it is.
+        raise ValueError(str(exc)) from None
+
+
+def _data_source(*kinds: str) -> dict:
+    """Which files an answer was computed from, and whether they are examples."""
+    return store.describe(*(_source(kind) for kind in kinds))
+
+
 def _load():
-    inventory_path = Path(os.getenv("OBC_INVENTORY", str(advisor.DEFAULT_INVENTORY)))
+    inventory_path = _source("inventory").path
     parts_dir = Path(os.getenv("OPC_DIR", str(advisor.DEFAULT_PARTS)))
     registry = advisor.load_registry(parts_dir)
     owned = advisor.load_inventory(inventory_path, registry)
@@ -63,26 +85,32 @@ def _machines_or_none():
     than "cannot". An agent must not conclude a part is unmakeable because
     nobody has written down what they own.
     """
-    path = Path(os.getenv("OBC_MACHINES", str(machines_lib.DEFAULT_MACHINES)))
+    path = _source("machines").path
     return machines_lib.load_machines(path) if path.exists() else None
 
 
 @server.tool()
-def inventory() -> list:
+def inventory() -> dict:
     """What the user owns: part ids, quantities, names and capabilities.
 
     Read-only. This server cannot change inventory; a person edits the file.
+
+    `data_source` says which file `items` was read from. When its
+    `example_data` is true the items are the shipped example, not the user's.
     """
     registry, owned, _ = _load()
-    return [
-        {
-            "part_id": part_id,
-            "qty": qty,
-            "name": registry[part_id]["name"],
-            "capabilities": sorted(advisor.capabilities_of(registry[part_id])),
-        }
-        for part_id, qty in sorted(owned.items())
-    ]
+    return {
+        "data_source": _data_source("inventory"),
+        "items": [
+            {
+                "part_id": part_id,
+                "qty": qty,
+                "name": registry[part_id]["name"],
+                "capabilities": sorted(advisor.capabilities_of(registry[part_id])),
+            }
+            for part_id, qty in sorted(owned.items())
+        ],
+    }
 
 
 @server.tool()
@@ -108,7 +136,7 @@ def list_projects() -> list:
 
 
 @server.tool()
-def what_can_i_build() -> list:
+def what_can_i_build() -> dict:
     """Evaluate every project against the inventory and the user's machines.
 
     Allocation is exclusive: one unit of one part satisfies at most one
@@ -120,10 +148,17 @@ def what_can_i_build() -> list:
     needing a 260 mm bracket on a 220 mm bed is not fixed by buying anything.
     `makeable` is null when the user has declared no machines - that is
     "unknown", never "cannot".
+
+    The evaluations are under `results`. `data_source` says which inventory
+    and machines file they were judged against, and whether either is the
+    shipped example rather than the user's.
     """
     registry, owned, projects = _load()
     machines = _machines_or_none()
-    return [advisor.evaluate(p, owned, registry, machines) for p in projects]
+    return {
+        "data_source": _data_source("inventory", "machines"),
+        "results": [advisor.evaluate(p, owned, registry, machines) for p in projects],
+    }
 
 
 @server.tool()
@@ -144,7 +179,8 @@ def gaps(project_id: str) -> dict:
     if match is None:
         known = ", ".join(p["id"] for p in projects)
         raise ValueError(f"unknown project '{project_id}'. Known: {known}")
-    return advisor.evaluate(match, owned, registry, _machines_or_none())
+    return {**advisor.evaluate(match, owned, registry, _machines_or_none()),
+            "data_source": _data_source("inventory", "machines")}
 
 
 @server.tool()
@@ -171,6 +207,7 @@ def shopping_list(project_ids: str = "", simultaneous: bool = False) -> dict:
         "basis": "simultaneous" if simultaneous else "sequential",
         "items": advisor.shopping_list(results, simultaneous),
         "filament": advisor.filament_shopping(results),
+        "data_source": _data_source("inventory", "machines"),
     }
 
 
@@ -213,23 +250,33 @@ def sourcing_export(as_of: str, max_age_days: int, project_ids: str = "",
     chosen = _chosen(projects, project_ids)
     machines = _machines_or_none()
     results = [advisor.evaluate(p, owned, registry, machines) for p in chosen]
-    return advisor.sourcing_export(results, chosen, registry, simultaneous, as_of,
-                                   max_age_days, include_optional)
+    return {**advisor.sourcing_export(results, chosen, registry, simultaneous, as_of,
+                                      max_age_days, include_optional),
+            "data_source": _data_source("inventory", "machines")}
 
 
-def _machines():
-    path = Path(os.getenv("OBC_MACHINES", str(machines_lib.DEFAULT_MACHINES)))
-    return machines_lib.load_machines(path)
+def _machines() -> list:
+    """The declared machines; none when there is no machines file.
+
+    A new store has no machines file until its owner declares a machine, so
+    its absence is an answer and not an error. `data_source` says the file is
+    not present, which keeps "none declared" apart from "no machine fits".
+    """
+    return _machines_or_none() or []
 
 
 @server.tool()
-def list_machines() -> list:
+def list_machines() -> dict:
     """The machines the user owns, with envelope, materials and constraints.
 
     Read-only, like inventory: an agent inventing a build volume it did not
     measure is the same failure as inventing a component you do not own.
+
+    `data_source` says which file `machines` was read from. When its
+    `example_data` is true they are the shipped example machines, not the
+    user's; when the file is not `present`, the user has declared none.
     """
-    return _machines()
+    return {"data_source": _data_source("machines"), "machines": _machines()}
 
 
 @server.tool()
@@ -238,7 +285,7 @@ def can_print(
     material: str = "",
     min_feature_mm: float = 0.0,
     volume_mm3: float = 0.0,
-) -> list:
+) -> dict:
     """Which machines can make a part this size, and what stops the others.
 
     `size_mm` is the bounding box as "XxYxZ" in millimetres. Fit is tried in
@@ -252,18 +299,25 @@ def can_print(
     owner measured, and even then it is pre-slicing triage that a slicer
     supersedes. Machines without one answer "requires slicing" rather than
     returning a modelled number with no provenance.
+
+    One verdict per machine, under `machines`. `data_source` says which
+    machines file they came from; an empty list with the file not `present`
+    means no machine is declared, not that none can print the part.
     """
     part = machines_lib.parse_size(size_mm)
-    return [
-        machines_lib.evaluate(
-            machine,
-            part,
-            material or None,
-            min_feature_mm or None,
-            volume_mm3 or None,
-        )
-        for machine in _machines()
-    ]
+    return {
+        "data_source": _data_source("machines"),
+        "machines": [
+            machines_lib.evaluate(
+                machine,
+                part,
+                material or None,
+                min_feature_mm or None,
+                volume_mm3 or None,
+            )
+            for machine in _machines()
+        ],
+    }
 
 
 @server.tool()
@@ -290,6 +344,7 @@ def can_print_design(
     source = machines_lib.load_sidecar(Path(sidecar_path))
     return {
         "source": source,
+        "data_source": _data_source("machines"),
         "machines": [
             machines_lib.evaluate(
                 machine,
