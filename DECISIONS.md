@@ -360,3 +360,66 @@ Not in this change: the inventory-evidence schema (the studio plan's contract C3
 - **Extract with `zipfile.ZipFile.extractall`.** By its documentation it strips a drive letter, leading slashes and `..` from a name and writes the file under the target anyway. That repairs a hostile or damaged archive in silence; here it is refused.
 - **Compress the archive, or use tar.** Stored entries keep the archive's bytes from depending on the compression library, and the files are small. A tar archive carries links, owners and modes, each one more thing to refuse; a zip opens on Windows with no tool.
 - **Restore over an existing store, merging.** Which file wins is a decision about the user's records that an archive cannot make. An empty folder has no such question.
+
+---
+
+## ADR-0014 — plan-build lives here: a read-only build preview that reads ProjectBINGO's refusal list on every run and declines when it cannot
+
+**Date:** 2026-12-16
+**Status:** accepted. A category that is on the list but not refused network-wide is shown with the list's own stance and does not decline a preview: Benji's choice, made 2026-12-16, of the two readings below (see "A listed category that is not refused").
+
+**Context.** OBC Master's electronics design studio plan (`docs/electronics-design-studio/PLAN.md`, section 14) names a skill, `plan-build`: before anything is bought or printed it shows what the build needs and what is on hand, what must be bought and from where, the tools and skills the build assumes, an estimate of print time and filament, every step that carries a hazard, and any refusal category the project declares. The same section makes it the place where the refusal taxonomy is applied at design time: it keeps no copy of the list, reads ProjectBINGO's `v3/specs/REFUSAL-CATEGORIES.md`, shows that file's hash, and declines when the file cannot be read or its table is not in the expected form. Row A3 of section 19.1 and threat T17 ask for two tests of it: a well-formed but misspelt category (`weapons.firearm`) is declined, and with the spec missing every project is declined.
+
+No `plan-build` existed in any repository, so neither test could be written. The plan does not say which repository owns it. Row A3 lists OpenBuildCore, Oh-Ben-Claw and Accelerapp as places it was looked for.
+
+Everything the preview joins is already here: what a build needs against an inventory (`scripts/advisor.py`), the shopping list with the hints a manifest's author wrote down (`scripts/sourcing.py`, ADR-0012), the manifest's steps, hazards, tools and skills (`scripts/validate.py`, ADR-0008), and the declared categories (ADR-0007).
+
+**Decision.**
+
+1. **`plan-build` lives in OpenBuildCore**, as `scripts/plan_build.py`: a function, `preview()`, and a command line. An assistant that wants it calls this; nothing here depends on an assistant. It reuses `advisor.evaluate()` and `advisor.sourcing_export()` and copies neither.
+
+2. **It is a read.** It opens no file for writing and no connection. A test runs it with every write and every socket refused.
+
+3. **The refusal list is read from ProjectBINGO's spec on every run, and no copy is kept here.** The default path is the sibling checkout, `../ProjectBINGO/v3/specs/REFUSAL-CATEGORIES.md`, found the way `advisor.DEFAULT_PARTS` finds OpenPartsCore; `--spec` names another. There is no fallback. What this repository does hold is the form it expects, which is not the list: one table headed `category id | covers | default network stance`, each row with one id in backticks, and a stance that is exactly `refuse network-wide`, or starts with `refuse unless` or `node opt-in`. A file with no such table, two of them, a row that does not fit, an id listed twice, or a stance in any other words is "not in the expected form". Nothing is repaired and no row is dropped: a row left out in silence would read as a category permitted.
+
+4. **The preview shows which list it read**: the path and a SHA-256 taken over the file with CRLF line endings read as LF, which is the file as committed. Measured on this PC: the Windows checkout of ProjectBINGO `ecf3a8a4` has CRLF endings, and the hash taken this way equals the hash of `git show ecf3a8a4:v3/specs/REFUSAL-CATEGORIES.md`.
+
+5. **A preview is declined, with every reason in the returned result**, when:
+   - the list cannot be read or is not in the expected form (`refusal-list-unreadable`). This declines every project, one that declares `none` included: the check is never skipped;
+   - the manifest does not pass `validate.check_project` (`manifest-invalid`, with the validator's errors);
+   - the project declares a category the list refuses network-wide (`category-refused-network-wide`);
+   - the project declares an id that is neither on the list nor `none` (`category-not-on-list`, naming the id). An id the list does not hold may be a misspelling of one it does;
+   - nobody declared anything and the project is not the catalogue's (`no-declaration`).
+
+   A declined preview holds the reasons and the refusal block and nothing of the build. The command exits 0 for a preview, 1 for a decline and 2 for a request it could not read.
+
+6. **Who declared what.** A list in the manifest is the declaration, wherever the file came from. With no list (absent or null), only this repository's catalogue has said anything: a manifest loaded by id from `data/projects` that is version 0, or version 1 with `trust: catalogue`, declares `none` by being there (ADR-0007, ADR-0008). Whether a manifest came from the catalogue is the caller's knowledge (`from_catalogue`), never the file's claim: a file given by `--manifest` that says `trust: catalogue` and lists nothing is declined, and so is a shipped manifest given by its path.
+
+7. **What a manifest cannot supply is reported as not recorded, with the reason, and never estimated.** Print time: ADR-0005 forbids modelling it from a part's size, and no manifest carries a slice record. Filament mass: `advisor.MASS_BASIS`. Hazards, tools and skills of a version 0 manifest: it has no such fields, and "no record" is worded so it cannot be read as "no hazard". A version 1 manifest's `tools` and `skills` are shown as written, and a null is shown as none named.
+
+8. **The dates are the caller's.** `as_of` and `max_age_days` are required, as in ADR-0012. The preview never reads the clock.
+
+9. **CI checks ProjectBINGO out beside this repository**, as it does OpenPartsCore, with a sparse checkout of `v3/specs` only (the repository is public; the rest of it is not needed). A guard step fails the job if the spec is absent. The tests that read the real list, and the one that previews every shipped project, skip on a person's machine when either sibling is missing and fail on a CI runner, the rule `tests/test_catalogue_agreement.py` set. The tests' own tables use made-up ids under `example.`; the tests that read the real list take every id from the file.
+
+**A listed category that is not refused.** The plan names two declines for a declared category: refused network-wide, and not on the list. It is silent on a category that is on the list with another stance (in ProjectBINGO's file today those are the "refuse unless node opts in ..." and "node opt-in" rows). Those stances are about which node of a network takes a job, and a preview on one person's bench has no node to ask. Such a project gets its preview, with the category, what it covers and the list's stance shown word for word. The other reading, declining anything that is not `none`, is stricter than the plan and would stop a build a person may make at home. Benji chose the first on 2026-12-16. The rule is one function, `listed_category_decline()` in `scripts/plan_build.py`, and one test holds it.
+
+**Consequences.** Measured on 2026-12-16 with OpenPartsCore `24e42ace` and ProjectBINGO `ecf3a8a4` beside this repository:
+
+- All eleven shipped projects get a preview. Each declares `none` through the catalogue; none lists a category of its own.
+- ProjectBINGO's list reads as nine categories, four of them refused network-wide. Its file calls itself "Version 0.1 — DRAFT, unreviewed". This repository checks against whatever the file says and shows its hash; it does not decide which version of the list is the right one, and nothing here pins one.
+- Eight of the eleven manifests are version 0, so their previews say hazards, tools and skills are not recorded. Five previews name a part to make, and each says its print time and filament mass are not recorded.
+- A change to the table's form in ProjectBINGO turns this repository's CI red until the reader here follows it. That is the intended direction of failure: the other one is a list nobody is reading.
+- ADR-0007 declined to validate ids against a list inside the validator, because that needs a copy. This does not reopen it: the validator still checks coherence only, and the check against the list happens where the list can be read. The plan's C1 wording that ADR-0008 left "to be reconciled" is answered by the plan's section 14, which puts the check in `plan-build`.
+
+Not in this change: an MCP tool, or any wiring into Oh-Ben-Claw; the size and model-exists checks of the plan's row A2; an estimated filament mass or print time; a signature or a pinned hash for the list; any decision about a node's opt-in.
+
+**Alternatives rejected.**
+
+- **Put `plan-build` in Oh-Ben-Claw.** The assistant would have to re-read manifests, inventory and hints that this repository already reads and validates, or call this repository for each and join them itself. The join is data, and it belongs with the data.
+- **Keep the list here as an enum, or generate one.** ADR-0007's reason stands: a copy drifts while looking authoritative, and ProjectBINGO's spec says the list grows by a revision of the spec.
+- **Read an id that is not on the list as permitted.** `weapons.firearm` is one letter from an id the list refuses network-wide.
+- **Skip the check when the list is missing, with a warning.** A warning is not in the result an assistant acts on, and a missing sibling checkout is the ordinary state of a fresh clone.
+- **Tolerate a stance the reader does not know, as "not refused".** A reworded refusal would then pass.
+- **Believe the manifest's `trust` field.** ADR-0008 already says it is a claim a file makes about itself.
+- **Default `as_of` to today.** The same preview would then give different freshness on different days (ADR-0012).
+- **Have the preview return upload files too.** Those are the sourcing export's, and a preview that carries files invites saving them before the person has agreed to the build.

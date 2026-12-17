@@ -164,6 +164,43 @@ than falling back to the part *envelope* — that is the thing that goes inside
 the enclosure, not the thing that gets printed, and using it would be wrong by
 twice the clearance plus twice the wall while looking entirely plausible.
 
+### One build, before you buy or print anything
+
+```
+python scripts/plan_build.py env-monitor-modules --as-of 2026-12-16 --max-age-days 90
+```
+
+```
+env-monitor-modules: Environment monitor from modules
+  refusal list: ...\ProjectBINGO\v3\specs\REFUSAL-CATEGORIES.md  sha256 708a9d735975363112ea8b7776cac06d8f302560907a1760443e2a087b178c45
+  declares: none (by the catalogue)
+  parts: MISSING PARTS
+    to buy: 1x boards/adafruit-qtpy-esp32s3  no source recorded
+    to buy: 1x electronic/adafruit-2652-bme280-stemma-qt  adafruit (checked 2026-12-13, fresh)
+    to buy: 1x electronic/lead-jst-sh-1.0-4pin  adafruit (checked 2026-12-13, fresh), sparkfun (checked 2026-12-13, fresh)
+    to buy: 1x electronic/adafruit-326-oled-128x64-stemma-qt  adafruit (checked 2026-12-13, fresh)
+  tools: usb-data-cable
+  skills: plug-connectors
+  print time: nothing_to_make: the manifest names no part to print or make
+  filament mass: nothing_to_make: the manifest names no part to print or make
+  hazards: level low; project: electrical (low)
+    step 5: electrical (low): Connect the board to a computer with a USB cable that carries data, not a charge-only cable.
+```
+
+That is `plan-build` (ADR-0014): one project as a preview. It joins what the commands above answer (what the build needs, what you hold, what to buy and where its author last saw it) with what the manifest records about the build itself: the tools and skills it names, and every step that carries a hazard. `--json` gives the whole preview as data. It is a read: it writes no file and changes no inventory.
+
+What a manifest does not record, the preview says it does not record, with the reason. It never estimates. For a part you print, the time and the filament mass are both `not_recorded` today, because print time comes from slicing a part for one machine (ADR-0005) and no manifest carries a slice record. A version 0 manifest has no steps, hazards, tools or skills, and its preview says "not recorded", which is not "none".
+
+The preview is also where a project's declared refusal categories are checked. The list is [ProjectBINGO](https://github.com/thewriterben/ProjectBINGO)'s, in `v3/specs/REFUSAL-CATEGORIES.md`. No copy of it is kept here: the file is read on every run from a ProjectBINGO checkout beside this repository (or from `--spec <file>`), and the preview shows its hash. A preview is **declined**, with the reason in the result and exit code 1, when:
+
+- the list cannot be read, or its table is not in the form expected. This declines every project; the check is never skipped;
+- the project declares a category the list refuses network-wide;
+- the project declares an id that is neither on the list nor `none`, such as a misspelling of one that is;
+- the manifest does not pass `validate.py`;
+- the manifest declares nothing and is not from this catalogue. `--manifest <file>` previews a manifest from anywhere else, and that file needs its own `policy_categories`: the ones that apply, or `["none"]`. Its `trust` field is not believed.
+
+A category that is on the list but not refused network-wide is shown with the list's own stance, and the preview goes ahead. Those stances say which node of a network takes a job, and a preview on your own bench has no node to ask (ADR-0014).
+
 ### Your own records, in one folder
 
 Everything above read `example/`, and said so on stderr: `note: reading example data, not a user's store`. Your own machines and inventory live in a **store**: one folder, named by the environment variable `OBC_STORE` (ADR-0013).
