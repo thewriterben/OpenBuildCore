@@ -1,7 +1,8 @@
 name: ci
 
-# 79 tests, a validator whose whole job is catching what the advisor reports as
-# an ordinary gap, and nothing ran either of them on push.
+# A test suite, a validator whose whole job is catching what the advisor reports
+# as an ordinary gap, and, before this file, nothing that ran either of them on
+# push. (No count of tests is kept here: the Tests step prints it.)
 #
 # The validator is the part worth automating. ADR-0002's referential checks fail
 # *silently* in the advisor by design — a `part_id` no registry entry provides
@@ -79,8 +80,10 @@ jobs:
 
       # No pip install anywhere in this job, deliberately. `scripts/` is stdlib
       # and the tests are stdlib unittest, so CI takes the same zero
-      # dependencies the repo does. Only obc_mcp needs the SDK, and nothing here
-      # tests it.
+      # dependencies the repo does. Only obc_mcp needs the SDK. Its tools are
+      # tested here all the same, called as plain functions against a stand-in
+      # for the SDK (load_server in tests/test_store.py); the tests that need the
+      # real SDK skip.
       - name: Tests
         working-directory: OpenBuildCore
         run: python -m unittest discover -s tests -v

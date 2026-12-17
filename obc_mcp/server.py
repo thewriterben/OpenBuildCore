@@ -36,7 +36,14 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import advisor  # noqa: E402
 import machines as machines_lib  # noqa: E402
+import plan_build as plan_build_lib  # noqa: E402
 import store  # noqa: E402
+
+# The server's `--spec`: the full path of ProjectBINGO's REFUSAL-CATEGORIES.md,
+# for a checkout that is not beside this repository. Whoever starts the server
+# sets it. No tool takes the path as an argument, since a caller that names its
+# own refusal list has a way round the check (ADR-0014).
+SPEC_ENV = "OBC_REFUSAL_SPEC"
 
 try:
     # SDK 2.x. `mcp.server.fastmcp` was the 1.x entry point and no longer
@@ -253,6 +260,61 @@ def sourcing_export(as_of: str, max_age_days: int, project_ids: str = "",
     return {**advisor.sourcing_export(results, chosen, registry, simultaneous, as_of,
                                       max_age_days, include_optional),
             "data_source": _data_source("inventory", "machines")}
+
+
+def _refusal_spec() -> Path:
+    """The refusal list plan_build reads: the file OBC_REFUSAL_SPEC names, else
+    the one in the ProjectBINGO checkout beside this repository.
+
+    There is no fallback from one to the other. A variable that is set names
+    the list, so a file it names that cannot be read declines every preview,
+    and an empty value is a path that cannot be read.
+    """
+    named = os.environ.get(SPEC_ENV)
+    return plan_build_lib.DEFAULT_SPEC if named is None else Path(named)
+
+
+@server.tool()
+def plan_build(project_id: str, as_of: str, max_age_days: int) -> dict:
+    """A preview of one catalogue project, before anything is bought or printed.
+
+    The answer is what `scripts/plan_build.py` gives for the same project
+    (ADR-0014). Read `status` first. "preview": what the build needs and what
+    is on hand (`have_and_need`), what to buy and where its manifest's author
+    last saw it (`to_buy`, no upload files and no price), the `tools` and
+    `skills` the manifest names, what is printed (`print`) and every step that
+    carries a hazard (`hazards`). "declined": `declined` holds each reason with
+    a `code`, and nothing of the build is in the answer.
+
+    The project's refusal categories are checked on every call against
+    ProjectBINGO's list, read from its file each time. `refusal.list` gives
+    that file's path and hash. A project is declined when the list cannot be
+    read (this declines every project; the check is never skipped), when it
+    declares a category the list refuses network-wide, or an id the list does
+    not hold. A decline is the answer. Do not work round one by reading the
+    manifest another way.
+
+    Nothing here is estimated. A `not_recorded` status, as on print time and
+    filament mass, means nobody has recorded it; it is not zero and not
+    "none", and its `reason` says why.
+
+    `project_id` is an id from `list_projects`. A manifest file from anywhere
+    else is not taken here: that is `scripts/plan_build.py --manifest`.
+    `as_of` (YYYY-MM-DD) and `max_age_days` are yours to state, as in
+    `sourcing_export`: the clock is never read.
+
+    This writes nothing and reaches no network. A preview carries
+    `data_source`, since it was judged against the inventory and the machines;
+    a decline holds nothing computed from either and carries none.
+    """
+    manifest_path = plan_build_lib.catalogue_manifest(project_id)
+    registry, owned, _ = _load()
+    result = plan_build_lib.preview_file(
+        manifest_path, owned, registry, _machines_or_none(), _refusal_spec(),
+        as_of=as_of, max_age_days=max_age_days, from_catalogue=True)
+    if result["status"] == "preview":
+        result["data_source"] = _data_source("inventory", "machines")
+    return result
 
 
 def _machines() -> list:

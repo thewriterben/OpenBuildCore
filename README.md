@@ -187,7 +187,7 @@ env-monitor-modules: Environment monitor from modules
     step 5: electrical (low): Connect the board to a computer with a USB cable that carries data, not a charge-only cable.
 ```
 
-That is `plan-build` (ADR-0014): one project as a preview. It joins what the commands above answer (what the build needs, what you hold, what to buy and where its author last saw it) with what the manifest records about the build itself: the tools and skills it names, and every step that carries a hazard. `--json` gives the whole preview as data. It is a read: it writes no file and changes no inventory.
+That is `plan-build` (ADR-0014): one project as a preview. It joins what the commands above answer (what the build needs, what you hold, what to buy and where its author last saw it) with what the manifest records about the build itself: the tools and skills it names, and every step that carries a hazard. `--json` gives the whole preview as data. It is a read: it writes no file and changes no inventory. The MCP server gives the same preview of a catalogue project as its `plan_build` tool (`obc_mcp/README.md`).
 
 What a manifest does not record, the preview says it does not record, with the reason. It never estimates. For a part you print, the time and the filament mass are both `not_recorded` today, because print time comes from slicing a part for one machine (ADR-0005) and no manifest carries a slice record. A version 0 manifest has no steps, hazards, tools or skills, and its preview says "not recorded", which is not "none".
 

@@ -13,6 +13,8 @@ Verified connected against a real client, not just imported.
 
 Environment: `OBC_STORE`, the full path of the user's store, the folder that holds `machines.json` and `inventory.json` (ADR-0013; make one with `python scripts/store.py init <folder>`). `OPC_DIR` (default `../OpenPartsCore`). `OBC_INVENTORY` and `OBC_MACHINES` still name one file each when no store is configured; either of them set beside `OBC_STORE` is refused. With none of them set the server reads `example/inventory.json` and `example/machines.json`.
 
+`OBC_REFUSAL_SPEC` is the full path of ProjectBINGO's `REFUSAL-CATEGORIES.md`, which `plan_build` reads on every call (default `../ProjectBINGO/v3/specs/REFUSAL-CATEGORIES.md`, a ProjectBINGO checkout beside this repository). It is the server's `--spec`, as `OPC_DIR` is its `--parts`, and whoever starts the server sets it: no tool takes the path as an argument. Set it where ProjectBINGO is not beside this repository, as in OBC Master, which keeps it at `distribution/ProjectBINGO`; otherwise every preview is declined. A variable that is set is the only place looked. A file it names that cannot be read declines every preview, and so does an empty value; the sibling checkout is not tried instead.
+
 ## Whose data an answer is about
 
 Every answer that read the inventory or the machines carries a `data_source` block, so a caller can tell the user's records from the shipped example without knowing how the server was started:
@@ -28,7 +30,7 @@ Every answer that read the inventory or the machines carries a `data_source` blo
 
 `origin` is `store`, `variable` or `example`. `example_data` is true when any file read is the shipped example, and `note` is then a sentence saying so; otherwise `note` is null. `present` is false for a store with no machines file, which means no machines are declared and is answered with an empty list. A store that is not where `OBC_STORE` says is a tool error, never an answer from the example.
 
-To carry the block, `inventory`, `what_can_i_build`, `list_machines` and `can_print` return an object (`data_source` plus `items`, `results` or `machines`) where they used to return a bare list. The other tools already returned an object and gain the key. `list_projects` reads no user data and is unchanged.
+To carry the block, `inventory`, `what_can_i_build`, `list_machines` and `can_print` return an object (`data_source` plus `items`, `results` or `machines`) where they used to return a bare list. The other tools already returned an object and gain the key. `list_projects` reads no user data and is unchanged. `plan_build` carries the block on a preview and not on a decline, which holds nothing computed from either file.
 
 ## Tools
 
@@ -40,13 +42,14 @@ To carry the block, `inventory`, `what_can_i_build`, `list_machines` and `can_pr
 | `gaps` | One project's shortfalls, with registry-derived suggestions |
 | `shopping_list` | Gaps aggregated, with an explicit sequential/simultaneous basis |
 | `sourcing_export` | The shopping list as files to save and upload: the full list, a readable text, and one BOM file each for DigiKey and Mouser, from the sources a manifest's author wrote down. `as_of` and `max_age_days` are required; a hint older than that is flagged and left out of the upload files. Returns text, writes nothing, looks nothing up, holds no price (ADR-0012) |
+| `plan_build` | A preview of one catalogue project before anything is bought or printed (ADR-0014): what it needs against what is held, what to buy and where its author last saw it, the tools and skills it names, what is printed, every step with a hazard. The project's refusal categories are checked on every call against ProjectBINGO's list, read from its file each time; when the list cannot be read, or the project declares a category the list refuses network-wide or an id the list does not hold, the answer is `status: "declined"` with the reasons and nothing of the build. The answer is what `scripts/plan_build.py <project-id> --json` prints, plus `data_source` on a preview. Takes a project id from `list_projects`, never a file path; `as_of` and `max_age_days` are required. Writes nothing, estimates nothing |
 | `list_machines` | The machines the user owns, with envelope, materials and constraints |
 | `can_print` | Which machines can make a part this size, and what stops the others |
 | `can_print_design` | The same, for an OpenDesignCore design, read from its provenance record |
 
 ## Why everything executes
 
-OpenDesignCore ADR-0009 draws the line at the store boundary: effects confined to a peer's own content-addressed stores execute, anything reaching beyond stops at a proposal. Nothing here writes to a store, moves hardware, or reaches a fabricator — so all nine tools execute, and there is nothing to propose.
+OpenDesignCore ADR-0009 draws the line at the store boundary: effects confined to a peer's own content-addressed stores execute, anything reaching beyond stops at a proposal. Nothing here writes to a store, moves hardware, or reaches a fabricator — so all ten tools execute, and there is nothing to propose.
 
 **There is deliberately no tool that edits inventory or machines.** Both are the user's own record of physical objects. An agent quietly deciding you own three more resistors than you do would poison every answer downstream, and the error would only surface at the bench. The same applies to a build volume nobody measured.
 
