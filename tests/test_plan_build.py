@@ -276,7 +276,7 @@ class RefusalCheckTests(WithSpec):
 
     def test_a_listed_category_that_is_not_refused_is_shown_with_its_stance(self):
         # The plan names two declines and is silent on this case. ADR-0014
-        # records what is done until Benji decides: the preview goes ahead and
+        # records Benji's choice of 2026-12-16: the preview goes ahead and
         # the list's own words are shown.
         for category, stance in ((UNLESS, ROWS[1][2]), (OPT_IN, ROWS[2][2])):
             with self.subTest(category):

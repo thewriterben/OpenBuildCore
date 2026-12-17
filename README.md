@@ -199,7 +199,7 @@ The preview is also where a project's declared refusal categories are checked. T
 - the manifest does not pass `validate.py`;
 - the manifest declares nothing and is not from this catalogue. `--manifest <file>` previews a manifest from anywhere else, and that file needs its own `policy_categories`: the ones that apply, or `["none"]`. Its `trust` field is not believed.
 
-A category that is on the list but not refused network-wide is shown with the list's own stance, and the preview goes ahead. That one rule is still Benji's to confirm (ADR-0014).
+A category that is on the list but not refused network-wide is shown with the list's own stance, and the preview goes ahead. Those stances say which node of a network takes a job, and a preview on your own bench has no node to ask (ADR-0014).
 
 ### Your own records, in one folder
 

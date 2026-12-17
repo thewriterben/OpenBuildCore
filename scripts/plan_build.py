@@ -178,10 +178,11 @@ def listed_category_decline(row: dict) -> dict | None:
             "reason": (f"the project declares {row['id']} ({row['covers']}), which the "
                        f"list refuses network-wide"),
         }
-    # TODO(human): a category that is on the list and NOT refused network-wide
-    # (the spec's "refuse unless ..." and "node opt-in" stances). The plan names
-    # two declines and is silent on this one. As written, the preview goes
-    # ahead and shows the category with the spec's stance word for word.
+    # On the list with any other stance (the spec's "refuse unless ..." and
+    # "node opt-in" rows): the preview goes ahead and shows the category with
+    # the spec's stance word for word. Benji's choice, 2026-12-16 (ADR-0014).
+    # Those stances say which node of a network takes a job, and a preview
+    # on one bench has no node to ask.
     return None
 
 
