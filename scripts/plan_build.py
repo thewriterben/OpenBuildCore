@@ -1,0 +1,504 @@
+#!/usr/bin/env python3
+"""plan-build: a preview of one build, before anything is bought or printed.
+
+    python scripts/plan_build.py <project-id> --as-of YYYY-MM-DD --max-age-days N
+    python scripts/plan_build.py --manifest FILE --as-of YYYY-MM-DD --max-age-days N
+        [--spec FILE] [--inventory F] [--machines F] [--parts DIR] [--json]
+
+The preview joins what this repository already answers: what the build needs
+and what is on hand (advisor.py), what must be bought and where its author last
+saw it for sale (sourcing.py), the steps that carry a hazard, the tools and
+skills the manifest names, and the refusal categories the project declares.
+What a manifest cannot supply is reported as not recorded, with the reason,
+and never estimated: print time and filament mass are the two today.
+
+It is a read. Nothing here opens a file for writing, reaches a network or
+changes the inventory.
+
+It is also where a declared refusal category is checked against the list
+(ADR-0014). The list is ProjectBINGO's, in `v3/specs/REFUSAL-CATEGORIES.md`,
+and no copy of it is kept here (ADR-0007): the file is read on every run and
+its hash is shown in the preview. A preview is declined, with the reason in
+the result, when
+
+* the list cannot be read, or its table is not in the form expected (the
+  check is never skipped, so this declines every project);
+* the manifest does not pass the validator;
+* the project declares a category the list refuses network-wide;
+* the project declares an id that is neither on the list nor `none`;
+* nobody declared anything and the project is not from the catalogue.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import re
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import advisor  # noqa: E402
+import machines as machines_lib  # noqa: E402
+import store  # noqa: E402
+import validate  # noqa: E402
+
+ROOT = advisor.ROOT
+CATALOGUE = ROOT / "data" / "projects"
+# A sibling, as advisor.DEFAULT_PARTS is. There is no fallback: a spec that is
+# not there declines the preview.
+DEFAULT_SPEC = ROOT.parent / "ProjectBINGO" / "v3" / "specs" / "REFUSAL-CATEGORIES.md"
+
+NONE = "none"
+# The table plan-build expects in the spec, and the stances it knows how to
+# read. A stance in any other words is not guessed at: the table is then not
+# in the expected form, and every preview is declined.
+TABLE_HEADER = ("category id", "covers", "default network stance")
+STANCE_REFUSED = "refuse network-wide"
+STANCE_CONDITIONAL = ("refuse unless", "node opt-in")
+HASH_BASIS = "SHA-256 of the file with CRLF line endings read as LF, as it is committed"
+
+_SEPARATOR_RE = re.compile(r":?-{3,}:?")
+_CATEGORY_RE = validate.V1_RE["policy_category"]
+
+
+class RefusalListError(Exception):
+    """The refusal list could not be read, or is not in the expected form."""
+
+
+def _cells(line: str) -> list | None:
+    """The cells of one Markdown table row, or None when the line is not one."""
+    inner = line.strip()
+    if len(inner) < 2 or not (inner.startswith("|") and inner.endswith("|")):
+        return None
+    return [cell.strip() for cell in inner[1:-1].split("|")]
+
+
+def read_refusal_list(spec_path: Path) -> dict:
+    """ProjectBINGO's refusal categories, read from its spec, with the file's hash.
+
+    Raises RefusalListError, naming the file, when the file cannot be read or
+    its table is not the one expected. Nothing is repaired: a row that cannot
+    be read is a reason to stop, since a category dropped in silence would
+    read as a category permitted.
+    """
+    spec_path = Path(spec_path)
+
+    def bad(message: str) -> RefusalListError:
+        return RefusalListError(f"{spec_path}: {message}")
+
+    try:
+        raw = spec_path.read_bytes()
+    except OSError as exc:
+        raise RefusalListError(
+            f"the refusal list cannot be read at {spec_path}: {exc.strerror or exc}") from None
+    committed = raw.replace(b"\r\n", b"\n")
+    try:
+        lines = committed.decode("utf-8").split("\n")
+    except UnicodeDecodeError:
+        raise bad("is not UTF-8 text") from None
+
+    heads = [index for index, line in enumerate(lines)
+             if [cell.lower() for cell in _cells(line) or []] == list(TABLE_HEADER)]
+    if len(heads) != 1:
+        raise bad(f"expected one table headed {' | '.join(TABLE_HEADER)}, found {len(heads)}")
+    separator = _cells(lines[heads[0] + 1]) if heads[0] + 1 < len(lines) else None
+    if (separator is None or len(separator) != len(TABLE_HEADER)
+            or not all(_SEPARATOR_RE.fullmatch(cell) for cell in separator)):
+        raise bad("the category table's header is not followed by a separator row")
+
+    categories: dict[str, dict] = {}
+    for number, line in enumerate(lines[heads[0] + 2:], start=heads[0] + 3):
+        cells = _cells(line)
+        if cells is None:
+            break
+        where = f"line {number} of the category table"
+        if len(cells) != len(TABLE_HEADER):
+            raise bad(f"{where} has {len(cells)} cells, not {len(TABLE_HEADER)}")
+        id_cell, covers, stance_cell = cells
+        category = id_cell[1:-1] if re.fullmatch(r"`[^`]+`", id_cell) else None
+        if category is None or category == NONE or not _CATEGORY_RE.fullmatch(category):
+            raise bad(f"{where}: {id_cell!r} is not a category id in backticks")
+        if category in categories:
+            raise bad(f"{where}: the category {category} is listed twice")
+        if not covers:
+            raise bad(f"{where}: {category} does not say what it covers")
+        stance = stance_cell[2:-2].strip() if re.fullmatch(r"\*\*.+\*\*", stance_cell) \
+            else stance_cell
+        if stance == STANCE_REFUSED:
+            refused = True
+        elif any(stance == form or stance.startswith(form + " ") for form in STANCE_CONDITIONAL):
+            refused = False
+        else:
+            raise bad(f"{where}: the stance of {category}, {stance_cell!r}, is not one "
+                      f"plan-build reads ({STANCE_REFUSED!r}, or one that starts "
+                      + " or ".join(repr(form) for form in STANCE_CONDITIONAL) + ")")
+        categories[category] = {"id": category, "covers": covers, "stance": stance,
+                                "refused_network_wide": refused}
+    if not categories:
+        raise bad("the category table has no rows")
+
+    return {
+        "path": str(spec_path),
+        "sha256": hashlib.sha256(committed).hexdigest(),
+        "hash_basis": HASH_BASIS,
+        "categories": categories,
+    }
+
+
+def declaration_of(project: dict, from_catalogue: bool) -> tuple[list | None, str | None, str]:
+    """What the project declares, who declared it, and on what basis.
+
+    A list in the manifest is the declaration. With no list (the field absent,
+    or null), only the catalogue has said anything: a manifest loaded from this
+    repository's catalogue declares `none` by being there (ADR-0007, ADR-0008).
+    A manifest from anywhere else with no list has no declaration at all, and
+    it is not read as `none`, whatever its own `trust` field says: that field
+    is a claim a file makes about itself (ADR-0008).
+    """
+    declared = project.get("policy_categories")
+    if declared is not None:
+        return list(declared), "manifest", "the manifest's policy_categories"
+    version = advisor.manifest_version(project)
+    if from_catalogue and (version == 0 or project.get("trust") == "catalogue"):
+        return [NONE], "catalogue", (
+            "the manifest lists no category and is in this repository's catalogue, "
+            "whose entries declare none by being there (ADR-0007, ADR-0008)")
+    return None, None, (
+        "the manifest lists no category and was not loaded from this repository's "
+        "catalogue, so nobody has declared anything for it")
+
+
+def listed_category_decline(row: dict) -> dict | None:
+    """Why a category that IS on the list declines the preview, or None when it does not."""
+    if row["refused_network_wide"]:
+        return {
+            "code": "category-refused-network-wide",
+            "category": row["id"],
+            "reason": (f"the project declares {row['id']} ({row['covers']}), which the "
+                       f"list refuses network-wide"),
+        }
+    # TODO(human): a category that is on the list and NOT refused network-wide
+    # (the spec's "refuse unless ..." and "node opt-in" stances). The plan names
+    # two declines and is silent on this one. As written, the preview goes
+    # ahead and shows the category with the spec's stance word for word.
+    return None
+
+
+def check_declaration(project: dict, from_catalogue: bool,
+                      refusal_list: dict | None) -> tuple[dict, list]:
+    """The preview's refusal block, and every reason the declaration declines it.
+
+    `refusal_list` is None when the list could not be read. The declared ids
+    are then shown as written and none is checked; the caller has already
+    declined for the unreadable list.
+    """
+    declared, declared_by, basis = declaration_of(project, from_catalogue)
+    block = {
+        "list": None if refusal_list is None else {
+            "path": refusal_list["path"],
+            "sha256": refusal_list["sha256"],
+            "hash_basis": refusal_list["hash_basis"],
+            "categories_listed": len(refusal_list["categories"]),
+        },
+        "declared": declared,
+        "declared_by": declared_by,
+        "basis": basis,
+        "categories": None,
+    }
+    declines: list[dict] = []
+    if declared is None:
+        declines.append({
+            "code": "no-declaration",
+            "reason": (f"{basis}. A person has to declare the refusal categories of a "
+                       "project that is not from the catalogue: the ones that apply, or "
+                       f"[\"{NONE}\"]. An absent or null list is not read as {NONE}"),
+        })
+        return block, declines
+    if refusal_list is None:
+        return block, declines
+
+    block["categories"] = []
+    for category in declared:
+        row = refusal_list["categories"].get(category)
+        if category == NONE:
+            block["categories"].append({"id": NONE, "on_list": None, "verdict": "none-declared"})
+        elif row is None:
+            block["categories"].append({"id": category, "on_list": False,
+                                        "verdict": "not-on-list"})
+            declines.append({
+                "code": "category-not-on-list",
+                "category": category,
+                "reason": (f"the project declares {category!r}, which is neither on the "
+                           f"refusal list nor {NONE}. An id the list does not hold is "
+                           "not read as permitted: it may be a misspelling of one it does"),
+            })
+        else:
+            decline = listed_category_decline(row)
+            block["categories"].append({
+                "id": category, "on_list": True, "covers": row["covers"],
+                "stance": row["stance"],
+                "verdict": decline["code"] if decline else "listed-not-refused-network-wide",
+            })
+            if decline:
+                declines.append(decline)
+    return block, declines
+
+
+def _not_recorded(reason: str) -> dict:
+    return {"status": "not_recorded", "reason": reason}
+
+
+def hazards_of(project: dict) -> dict:
+    """The project's safety block and every step that carries a hazard.
+
+    No record is not the same as no hazard, so a manifest that records neither
+    steps nor a safety block says exactly that.
+    """
+    if advisor.manifest_version(project) == 0:
+        return _not_recorded("a version 0 manifest has no steps and no safety block, so "
+                             "it records no hazards; that is not a statement that the "
+                             "build has none")
+    safety, steps = project.get("safety"), project.get("steps") or []
+    if safety is None and not steps:
+        return _not_recorded("the manifest's safety is null and it has no steps, so it "
+                             "records no hazards; that is not a statement that the build "
+                             "has none")
+    return {
+        "status": "recorded",
+        "level": (safety or {}).get("level"),
+        "project": list((safety or {}).get("hazards") or []),
+        "steps": [{"n": step.get("n"), "text": step.get("text"), "hazards": step["hazards"]}
+                  for step in steps if step.get("hazards")],
+    }
+
+
+def names_of(project: dict, field: str) -> dict:
+    """The tools or the skills a manifest names."""
+    if advisor.manifest_version(project) == 0:
+        return _not_recorded(f"a version 0 manifest has no {field} field")
+    named = project.get(field)
+    if named is None:
+        return {"status": "none_named", "reason": f"the manifest's {field} is null"}
+    return {"status": "recorded", "items": list(named)}
+
+
+def printing_of(project: dict, result: dict) -> dict:
+    """What is printed or made, and the two amounts no manifest records."""
+    printed = [{key: part.get(key) for key in ("ref", "model", "file", "material")}
+               for part in project.get("printed_parts") or []]
+    if not printed and not result["fabricate"]:
+        nothing = {"status": "nothing_to_make",
+                   "reason": "the manifest names no part to print or make"}
+        return {"printed_parts": [], "time": nothing, "filament_mass_g": nothing}
+    return {
+        "printed_parts": printed,
+        "time": _not_recorded(
+            "print time is never modelled from a part's size (ADR-0005): it comes from "
+            "slicing the part for one machine, and no manifest carries a slice record"),
+        "filament_mass_g": _not_recorded(advisor.MASS_BASIS),
+    }
+
+
+def _declined(project_id, name, refusal: dict, declines: list) -> dict:
+    return {"preview": "plan-build", "project": project_id, "name": name,
+            "status": "declined", "declined": declines, "refusal": refusal}
+
+
+def _read_list(spec_path: Path) -> tuple[dict | None, list]:
+    try:
+        return read_refusal_list(spec_path), []
+    except RefusalListError as exc:
+        return None, [{
+            "code": "refusal-list-unreadable",
+            "reason": (f"{exc}. The declared categories cannot be checked against the "
+                       "list, and the check is never skipped, so no project is previewed"),
+        }]
+
+
+def preview(project: dict, owned: dict, registry: dict, machines: list | None,
+            spec_path: Path, *, as_of: str, max_age_days: int,
+            from_catalogue: bool = False) -> dict:
+    """The preview of one project: a dict with `status` "preview" or "declined".
+
+    `project` is a manifest the validator has passed; preview_file() runs the
+    validator and then calls this. `owned`, `registry` and `machines` are what
+    advisor.evaluate() takes. `as_of` and `max_age_days` are what the sourcing
+    export takes: stated by the caller, never read from the clock (ADR-0012).
+    `from_catalogue` says the manifest was loaded from this repository's
+    catalogue, which is the caller's knowledge and not the file's claim.
+
+    A declined preview holds the reasons and the refusal block and nothing of
+    the build.
+    """
+    refusal_list, declines = _read_list(spec_path)
+    refusal, more = check_declaration(project, from_catalogue, refusal_list)
+    declines += more
+    if declines:
+        return _declined(project.get("id"), project.get("name"), refusal, declines)
+
+    result = advisor.evaluate(project, owned, registry, machines)
+    export = advisor.sourcing_export([result], [project], registry, False, as_of, max_age_days)
+    counts = export["counts"]
+    return {
+        "preview": "plan-build",
+        "project": project["id"],
+        "name": project["name"],
+        "schema_version": advisor.manifest_version(project),
+        "status": "preview",
+        "declined": [],
+        "refusal": refusal,
+        "have_and_need": result,
+        "to_buy": {
+            "sourcing_level": export["level"],
+            "as_of": export["as_of"],
+            "max_age_days": export["max_age_days"],
+            "lines": export["lines"],
+            "counts": {key: counts[key] for key in (
+                "lines", "lines_with_source", "lines_without_source", "hints",
+                "hints_not_fresh")},
+        },
+        "tools": names_of(project, "tools"),
+        "skills": names_of(project, "skills"),
+        "print": printing_of(project, result),
+        "hazards": hazards_of(project),
+    }
+
+
+def preview_file(manifest_path: Path, owned: dict, registry: dict, machines: list | None,
+                 spec_path: Path, *, as_of: str, max_age_days: int,
+                 from_catalogue: bool = False) -> dict:
+    """Validate a manifest file, then preview it. An invalid manifest is declined."""
+    manifest_path = Path(manifest_path)
+    capabilities = set().union(*(advisor.capabilities_of(entry) for entry in registry.values()))
+    errors = validate.check_project(manifest_path, set(registry), capabilities)
+    if errors:
+        refusal_list, declines = _read_list(spec_path)
+        declines.append({
+            "code": "manifest-invalid",
+            "reason": (f"{manifest_path.name} does not pass the manifest validator, so "
+                       "nothing in it is read as a build"),
+            "errors": errors,
+        })
+        refusal = {"list": None if refusal_list is None else {
+            "path": refusal_list["path"], "sha256": refusal_list["sha256"],
+            "hash_basis": refusal_list["hash_basis"],
+            "categories_listed": len(refusal_list["categories"]),
+        }, "declared": None, "declared_by": None,
+            "basis": "the manifest was not read", "categories": None}
+        return _declined(manifest_path.stem, None, refusal, declines)
+    project = json.loads(manifest_path.read_text(encoding="utf-8"))
+    return preview(project, owned, registry, machines, spec_path, as_of=as_of,
+                   max_age_days=max_age_days, from_catalogue=from_catalogue)
+
+
+def render(result: dict) -> str:
+    """The preview as text a person reads. `--json` gives the data itself."""
+    out = [f"{result['project']}: {result['name'] or '(not read)'}"]
+    spec = result["refusal"]["list"]
+    out.append("  refusal list: " + (f"{spec['path']}  sha256 {spec['sha256']}" if spec
+                                     else "NOT READ"))
+    if result["status"] == "declined":
+        out.append("  DECLINED")
+        for decline in result["declined"]:
+            out.append(f"    - {decline['reason']}.")
+            out.extend(f"        {error}" for error in decline.get("errors", ()))
+        return "\n".join(out)
+
+    refusal = result["refusal"]
+    out.append(f"  declares: {', '.join(refusal['declared'])} (by the {refusal['declared_by']})")
+    for category in refusal["categories"]:
+        if category.get("stance"):
+            out.append(f"    {category['id']}: on the list, stance: {category['stance']}")
+    need = result["have_and_need"]
+    out.append(f"  parts: {advisor.status_of(need)}")
+    for line in result["to_buy"]["lines"]:
+        sources = ", ".join(f"{hint['source']} (checked {hint['checked_on']}, "
+                            f"{hint['freshness']})" for hint in line["hints"])
+        amount = "amount not estimated" if line["qty"] is None else f"{line['qty']}x"
+        out.append(f"    to buy: {amount} {line['requirement']}  "
+                   f"{sources or 'no source recorded'}")
+    for field in ("tools", "skills"):
+        named = result[field]
+        out.append(f"  {field}: " + (", ".join(named["items"]) if named["status"] == "recorded"
+                                    else f"{named['status']}: {named['reason']}"))
+    printing = result["print"]
+    out.append(f"  print time: {printing['time']['status']}: {printing['time']['reason']}")
+    out.append(f"  filament mass: {printing['filament_mass_g']['status']}: "
+               f"{printing['filament_mass_g']['reason']}")
+    hazards = result["hazards"]
+    if hazards["status"] != "recorded":
+        out.append(f"  hazards: {hazards['status']}: {hazards['reason']}")
+    else:
+        def listed(items: list) -> str:
+            return ", ".join(f"{h['kind']} ({h['level']})" for h in items) or "none"
+        out.append(f"  hazards: level {hazards['level']}; project: {listed(hazards['project'])}")
+        for step in hazards["steps"]:
+            out.append(f"    step {step['n']}: {listed(step['hazards'])}: {step['text']}")
+    return "\n".join(out)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="A preview of one build, before anything is bought or printed. "
+                    "It is a read: nothing is written.")
+    parser.add_argument("project", nargs="?", default=None,
+                        help="the id of a project in this repository's catalogue")
+    parser.add_argument("--manifest", type=Path, default=None,
+                        help="a manifest file from anywhere else, in place of an id. It is "
+                             "not read as a catalogue project, whatever its trust field says")
+    parser.add_argument("--spec", type=Path, default=DEFAULT_SPEC,
+                        help="ProjectBINGO's v3/specs/REFUSAL-CATEGORIES.md. Without a "
+                             "readable one every preview is declined")
+    parser.add_argument("--inventory", type=Path, default=None,
+                        help="what you own; left out, the inventory in the store OBC_STORE "
+                             "names, else the shipped example")
+    parser.add_argument("--machines", type=Path, default=None,
+                        help="machines you own; left out, the store's, else the shipped example")
+    parser.add_argument("--parts", type=Path, default=advisor.DEFAULT_PARTS)
+    parser.add_argument("--as-of", required=True, metavar="YYYY-MM-DD",
+                        help="the date sourcing hints are aged against; stated, never the clock")
+    parser.add_argument("--max-age-days", required=True, type=int, metavar="N",
+                        help="a hint checked more than N days before --as-of is flagged")
+    parser.add_argument("--json", action="store_true", help="the preview as data")
+    args = parser.parse_args()
+
+    if (args.project is None) == (args.manifest is None):
+        print("give a project id or --manifest FILE, one of the two", file=sys.stderr)
+        return 2
+    if args.manifest is not None:
+        manifest_path, from_catalogue = args.manifest, False
+    else:
+        manifest_path, from_catalogue = CATALOGUE / f"{args.project}.json", True
+        if not validate.PROJECT_ID_RE.fullmatch(args.project) or not manifest_path.is_file():
+            known = ", ".join(sorted(path.stem for path in CATALOGUE.glob("*.json")))
+            print(f"unknown project {args.project!r}. Known: {known}", file=sys.stderr)
+            return 2
+
+    try:
+        inventory_source = store.resolve("inventory", args.inventory)
+        machines_source = store.resolve("machines", args.machines)
+    except store.StoreError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    notice = store.example_notice(inventory_source, machines_source)
+    if notice:
+        print(notice, file=sys.stderr)
+
+    registry = advisor.load_registry(args.parts)
+    owned = advisor.load_inventory(inventory_source.path, registry)
+    machines = (machines_lib.load_machines(machines_source.path)
+                if machines_source.path.exists() else None)
+    try:
+        result = preview_file(manifest_path, owned, registry, machines, args.spec,
+                              as_of=args.as_of, max_age_days=args.max_age_days,
+                              from_catalogue=from_catalogue)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    print(json.dumps(result, indent=2) if args.json else render(result))
+    return 0 if result["status"] == "preview" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

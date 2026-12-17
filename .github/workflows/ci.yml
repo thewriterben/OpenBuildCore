@@ -39,6 +39,18 @@ jobs:
           repository: thewriterben/OpenPartsCore
           path: OpenPartsCore
 
+      # plan-build reads the refusal list from ProjectBINGO's spec on every run
+      # and keeps no copy of it (ADR-0014), so the spec has to be beside this
+      # repo too: `plan_build.DEFAULT_SPEC` is a sibling path, as DEFAULT_PARTS
+      # is. Only v3/specs is checked out; nothing else in that repo is read.
+      # Without it the preview declines every project, which is its job, and
+      # the tests that read the real list would have nothing to read.
+      - uses: actions/checkout@v7
+        with:
+          repository: thewriterben/ProjectBINGO
+          path: ProjectBINGO
+          sparse-checkout: v3/specs
+
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
@@ -51,6 +63,17 @@ jobs:
             echo "OpenPartsCore is not checked out beside this repo. Every part_id"
             echo "and capability check would have nothing to resolve against, and"
             echo "referential integrity is the half of validation that matters."
+            exit 1
+          }
+
+      - name: The refusal list must be present, or no preview is checked against it
+        working-directory: OpenBuildCore
+        run: |
+          set -euo pipefail
+          test -f ../ProjectBINGO/v3/specs/REFUSAL-CATEGORIES.md || {
+            echo "ProjectBINGO's v3/specs/REFUSAL-CATEGORIES.md is not checked out"
+            echo "beside this repo. plan-build would decline every project, and the"
+            echo "tests that read the real list would have nothing to read."
             exit 1
           }
 
@@ -76,3 +99,17 @@ jobs:
           python scripts/advisor.py what-can-i-build
           python scripts/advisor.py shopping-list
           python scripts/machines.py list
+
+      # The preview against the real list. Exit 0 is a preview and 1 a decline,
+      # so a catalogue project that stops getting one fails here, and so does a
+      # list this repo can no longer read. The second command is the other
+      # half: with no list to read, a preview has to be declined.
+      - name: The build preview answers, and declines without the list
+        working-directory: OpenBuildCore
+        run: |
+          set -euo pipefail
+          python scripts/plan_build.py env-monitor-modules --as-of 2026-12-16 --max-age-days 90
+          if python scripts/plan_build.py env-monitor-modules --as-of 2026-12-16 --max-age-days 90 --spec no-such-list.md; then
+            echo "plan-build gave a preview with no refusal list to read"
+            exit 1
+          fi
