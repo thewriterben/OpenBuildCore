@@ -393,6 +393,22 @@ def preview_file(manifest_path: Path, owned: dict, registry: dict, machines: lis
                    max_age_days=max_age_days, from_catalogue=from_catalogue)
 
 
+def catalogue_manifest(project_id: str) -> Path:
+    """The manifest file of a project in this repository's catalogue, by its id.
+
+    Raises ValueError, naming the id and the ids the catalogue holds, when the
+    id is not one of them. An id is a name and never a path: one that does not
+    have a project id's form is unknown, whatever file it would point at. The
+    command line and obc_mcp's tool both find a catalogue project here, so
+    `from_catalogue` is only ever said of a file this found.
+    """
+    path = CATALOGUE / f"{project_id}.json"
+    if not validate.PROJECT_ID_RE.fullmatch(project_id) or not path.is_file():
+        known = ", ".join(sorted(found.stem for found in CATALOGUE.glob("*.json")))
+        raise ValueError(f"unknown project {project_id!r}. Known: {known}")
+    return path
+
+
 def render(result: dict) -> str:
     """The preview as text a person reads. `--json` gives the data itself."""
     out = [f"{result['project']}: {result['name'] or '(not read)'}"]
@@ -470,10 +486,10 @@ def main() -> int:
     if args.manifest is not None:
         manifest_path, from_catalogue = args.manifest, False
     else:
-        manifest_path, from_catalogue = CATALOGUE / f"{args.project}.json", True
-        if not validate.PROJECT_ID_RE.fullmatch(args.project) or not manifest_path.is_file():
-            known = ", ".join(sorted(path.stem for path in CATALOGUE.glob("*.json")))
-            print(f"unknown project {args.project!r}. Known: {known}", file=sys.stderr)
+        try:
+            manifest_path, from_catalogue = catalogue_manifest(args.project), True
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
             return 2
 
     try:

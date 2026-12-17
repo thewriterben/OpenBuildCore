@@ -4,7 +4,9 @@
 What is pinned here is what the preview may never do: go ahead without reading
 the refusal list, read an id the list does not hold as permitted, read a
 missing declaration as `none` for a project that is not the catalogue's, state
-a print time or a filament mass nobody measured, or write a file.
+a print time or a filament mass nobody measured, or write a file. obc_mcp's
+`plan_build` tool is held to the same: it is called here as a function, against
+a stand-in for the MCP SDK, so these run where no SDK is installed.
 
 No copy of ProjectBINGO's list is kept in these tests. The tables they read
 are written here with made-up ids under `example.`, which is not a namespace
@@ -17,6 +19,7 @@ import builtins
 import contextlib
 import copy
 import hashlib
+import inspect
 import io
 import json
 import os
@@ -28,9 +31,13 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "tests"))
 
 import advisor  # noqa: E402
+import machines as machines_lib  # noqa: E402
 import plan_build  # noqa: E402
+import store  # noqa: E402
+from test_store import environment, load_server  # noqa: E402
 
 FIXTURE = ROOT / "tests" / "fixtures" / "env-monitor-modules.json"
 HAVE_REAL_REGISTRY = (advisor.DEFAULT_PARTS / "data").is_dir()
@@ -103,6 +110,33 @@ def codes(result: dict) -> list:
 
 
 BUILD_KEYS = ("have_and_need", "to_buy", "tools", "skills", "print", "hazards")
+
+
+@contextlib.contextmanager
+def writes_and_connections_refused():
+    """Inside this, opening a file for writing, making, replacing or removing
+    one, and opening a socket each fail the test."""
+    real_open, real_os_open = io.open, os.open
+    refuse = AssertionError("the preview wrote a file or made a connection")
+
+    def read_only(file, mode="r", *args, **kwargs):
+        if set(mode) & set("wax+"):
+            raise refuse
+        return real_open(file, mode, *args, **kwargs)
+
+    def read_only_os(path, flags, *args, **kwargs):
+        if flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC):
+            raise refuse
+        return real_os_open(path, flags, *args, **kwargs)
+
+    with mock.patch.object(builtins, "open", read_only), \
+            mock.patch.object(io, "open", read_only), \
+            mock.patch.object(os, "open", read_only_os), \
+            mock.patch("os.mkdir", side_effect=refuse), \
+            mock.patch("os.replace", side_effect=refuse), \
+            mock.patch("os.remove", side_effect=refuse), \
+            mock.patch("socket.socket", side_effect=refuse):
+        yield
 
 
 class WithSpec(unittest.TestCase):
@@ -439,27 +473,8 @@ class PreviewContentTests(WithSpec):
         self.assertEqual(printing["filament_mass_g"]["status"], "nothing_to_make")
 
     def test_nothing_is_written_and_no_connection_made(self):
-        real_open, real_os_open = io.open, os.open
-        refuse = AssertionError("the preview wrote a file or made a connection")
-
-        def read_only(file, mode="r", *args, **kwargs):
-            if set(mode) & set("wax+"):
-                raise refuse
-            return real_open(file, mode, *args, **kwargs)
-
-        def read_only_os(path, flags, *args, **kwargs):
-            if flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC):
-                raise refuse
-            return real_os_open(path, flags, *args, **kwargs)
-
         before = sorted(path.name for path in self.folder.iterdir())
-        with mock.patch.object(builtins, "open", read_only), \
-                mock.patch.object(io, "open", read_only), \
-                mock.patch.object(os, "open", read_only_os), \
-                mock.patch("os.mkdir", side_effect=refuse), \
-                mock.patch("os.replace", side_effect=refuse), \
-                mock.patch("os.remove", side_effect=refuse), \
-                mock.patch("socket.socket", side_effect=refuse):
+        with writes_and_connections_refused():
             shown = self.preview(declaring(["none"]))
             declined = self.preview(declaring([REFUSED]))
             plan_build.render(shown), plan_build.render(declined)
@@ -711,6 +726,206 @@ class CommandLineTests(SiblingsTestCase):
                 self.assertEqual(code, 2)
                 self.assertEqual(out, "")
                 self.assertTrue(err.strip())
+
+
+def call_tool(server, project_id, *, spec_env=None, as_of=AS_OF, max_age_days=MAX_AGE, **env):
+    """obc_mcp's `plan_build`, called as the function it is: the store's
+    variables and OBC_REFUSAL_SPEC unset, then `env` and `spec_env` set."""
+    with environment(**env):
+        os.environ.pop(server.SPEC_ENV, None)
+        if spec_env is not None:
+            os.environ[server.SPEC_ENV] = str(spec_env)
+        return server.plan_build(project_id, as_of=as_of, max_age_days=max_age_days)
+
+
+class McpToolTests(WithSpec):
+    """obc_mcp's `plan_build` over a catalogue, a registry, an inventory and a
+    list written for the test. The list is found as the tool finds it: the
+    sibling default, or the file OBC_REFUSAL_SPEC names."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = load_server()
+
+    def setUp(self):
+        super().setUp()
+        self.board = part("boards/placeholder-development-board", ["gpio"])
+        self.shipped = {
+            "cut-down": version_0(),
+            "refused-thing": dict(version_0(), id="refused-thing",
+                                  policy_categories=[REFUSED]),
+        }
+        catalogue = self.folder / "projects"
+        catalogue.mkdir()
+        for project_id, project in self.shipped.items():
+            (catalogue / f"{project_id}.json").write_text(json.dumps(project), encoding="utf-8")
+        data = self.folder / "parts" / "data"
+        data.mkdir(parents=True)
+        (data / "board.json").write_text(json.dumps(self.board), encoding="utf-8")
+        self.inventory = self.folder / "inventory.json"
+        self.inventory.write_text(json.dumps(
+            {"schema_version": 0, "items": [{"part_id": self.board["id"], "qty": 1}]}),
+            encoding="utf-8")
+        self.env = {"OPC_DIR": self.folder / "parts", "OBC_INVENTORY": self.inventory,
+                    "OBC_MACHINES": self.folder / "no-machines.json"}
+        for name, value in (("CATALOGUE", catalogue), ("DEFAULT_SPEC", self.spec)):
+            patcher = mock.patch.object(plan_build, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def call(self, project_id="cut-down", **kwargs):
+        return call_tool(self.server, project_id, **self.env, **kwargs)
+
+    def scripts_preview(self, project_id, spec=None):
+        """What plan_build.preview() gives for a project of the catalogue."""
+        registry = {self.board["id"]: self.board}
+        owned = advisor.load_inventory(self.inventory, registry)
+        return plan_build.preview(self.shipped[project_id], owned, registry, None,
+                                  self.spec if spec is None else spec, as_of=AS_OF,
+                                  max_age_days=MAX_AGE, from_catalogue=True)
+
+    def files(self) -> dict:
+        return {path.relative_to(self.folder).as_posix(): path.read_bytes()
+                for path in sorted(self.folder.rglob("*")) if path.is_file()}
+
+    def test_the_answer_is_the_scripts_preview_and_says_what_it_read(self):
+        result = self.call("cut-down")
+        with environment(**self.env):
+            read = store.describe(store.resolve("inventory"), store.resolve("machines"))
+        self.assertEqual(result.pop("data_source"), read)
+        self.assertFalse(read["example_data"])
+        self.assertEqual(result, self.scripts_preview("cut-down"))
+        self.assertEqual(result["status"], "preview")
+        self.assertEqual(result["refusal"]["declared_by"], "catalogue")
+        self.assertEqual(result["refusal"]["list"]["path"], str(self.spec))
+        json.dumps(result)
+
+    def test_a_declined_project_comes_back_as_the_scripts_decline(self):
+        result = self.call("refused-thing")
+        self.assert_declined(result, "category-refused-network-wide")
+        self.assertEqual(result, self.scripts_preview("refused-thing"))
+        self.assertNotIn("data_source", result, "a decline was not judged against a store")
+
+    def test_with_the_list_missing_or_unreadable_every_project_is_declined(self):
+        cases = {
+            "no file": lambda: self.spec.unlink(),
+            "a file with no table": lambda: self.write("# No table here\n"),
+            "a table with no rows": lambda: self.write(spec_text(table(rows=()))),
+        }
+        for name, spoil in cases.items():
+            spoil()
+            for project_id in self.shipped:
+                with self.subTest(name, project=project_id):
+                    result = self.call(project_id)
+                    self.assert_declined(result, "refusal-list-unreadable")
+                    self.assertIsNone(result["refusal"]["list"])
+                    self.assertNotIn("data_source", result)
+
+    def test_the_list_is_read_on_every_call(self):
+        first = self.call("refused-thing")
+        self.assert_declined(first, "category-refused-network-wide")
+        self.write(spec_text(table(rows=ROWS[1:])))
+        second = self.call("refused-thing")
+        self.assert_declined(second, "category-not-on-list")
+        self.assertNotEqual(first["refusal"]["list"]["sha256"],
+                            second["refusal"]["list"]["sha256"])
+
+    def test_the_variable_names_the_list_and_nothing_else_is_tried(self):
+        other = self.write(spec_text(table(rows=ROWS[1:])), name="other.md")
+        named = self.call("refused-thing", spec_env=other)
+        self.assert_declined(named, "category-not-on-list")
+        self.assertEqual(named["refusal"]["list"]["path"], str(other))
+        self.assertEqual(named, self.scripts_preview("refused-thing", spec=other))
+        # The default list is there and readable; a variable that is set is
+        # still the only place looked.
+        for name, value in {"a file that is not there": self.folder / "nowhere.md",
+                            "a folder": self.folder, "an empty value": ""}.items():
+            with self.subTest(name):
+                self.assertEqual(self.call("cut-down")["status"], "preview")
+                self.assert_declined(self.call("cut-down", spec_env=value),
+                                     "refusal-list-unreadable")
+
+    def test_an_unknown_project_id_is_refused_by_name(self):
+        elsewhere = self.folder / "elsewhere.json"
+        elsewhere.write_text(json.dumps(dict(version_0(), id="elsewhere")), encoding="utf-8")
+        for name, project_id in {
+            "not in the catalogue": "no-such-project",
+            "a path into the catalogue": "../projects/cut-down",
+            "a file beside the catalogue": "../elsewhere",
+            "a full path": str(self.folder / "projects" / "cut-down"),
+            "a file name": "cut-down.json",
+            "another case": "Cut-Down",
+            "nothing": "",
+        }.items():
+            with self.subTest(name):
+                with self.assertRaises(ValueError) as caught:
+                    self.call(project_id)
+                message = str(caught.exception)
+                self.assertIn(repr(project_id), message)
+                self.assertIn("cut-down, refused-thing", message)
+
+    def test_as_of_and_max_age_days_are_required_and_nothing_else_is_taken(self):
+        parameters = inspect.signature(self.server.plan_build).parameters
+        # Exactly these three: no argument names a list or a file.
+        self.assertEqual(list(parameters), ["project_id", "as_of", "max_age_days"])
+        for parameter in parameters.values():
+            self.assertIs(parameter.default, inspect.Parameter.empty, parameter.name)
+        with environment(**self.env):
+            for name, kwargs in {"no as_of": {"max_age_days": MAX_AGE},
+                                 "no max_age_days": {"as_of": AS_OF}, "neither": {}}.items():
+                with self.subTest(name), self.assertRaises(TypeError):
+                    self.server.plan_build("cut-down", **kwargs)
+
+    def test_a_date_that_is_not_one_is_an_error_not_a_preview(self):
+        for name, kwargs in {"a word": {"as_of": "yesterday"},
+                             "an age below nothing": {"max_age_days": -1}}.items():
+            with self.subTest(name), self.assertRaises(ValueError):
+                self.call("cut-down", **kwargs)
+
+    def test_nothing_is_written_and_no_connection_made(self):
+        before = self.files()
+        with writes_and_connections_refused():
+            shown = self.call("cut-down")
+            declined = self.call("refused-thing")
+            unreadable = self.call("cut-down", spec_env=self.folder / "nowhere.md")
+        self.assertEqual(shown["status"], "preview")
+        self.assert_declined(declined, "category-refused-network-wide")
+        self.assert_declined(unreadable, "refusal-list-unreadable")
+        self.assertEqual(self.files(), before)
+
+
+class McpToolShippedProjectsTests(SiblingsTestCase):
+    """The tool over data/projects, the real registry and ProjectBINGO's list."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.server = load_server()
+
+    def test_each_shipped_project_gets_the_scripts_answer(self):
+        owned = advisor.load_inventory(store.EXAMPLE["inventory"], self.registry)
+        machines = machines_lib.load_machines(store.EXAMPLE["machines"])
+        paths = sorted(plan_build.CATALOGUE.glob("*.json"))
+        self.assertTrue(paths)
+        for path in paths:
+            with self.subTest(path.stem):
+                result = call_tool(self.server, path.stem, OPC_DIR=advisor.DEFAULT_PARTS)
+                read = result.pop("data_source", None)
+                self.assertEqual(result, plan_build.preview_file(
+                    path, owned, self.registry, machines, self.spec,
+                    as_of=AS_OF, max_age_days=MAX_AGE, from_catalogue=True))
+                self.assertEqual(result["refusal"]["list"]["sha256"], self.listed["sha256"])
+                self.assertEqual(read is not None, result["status"] == "preview")
+                if read is not None:
+                    self.assertTrue(read["example_data"])
+
+    def test_with_the_list_missing_each_shipped_project_is_declined(self):
+        for path in sorted(plan_build.CATALOGUE.glob("*.json")):
+            with self.subTest(path.stem):
+                result = call_tool(self.server, path.stem, OPC_DIR=advisor.DEFAULT_PARTS,
+                                   spec_env=ROOT / "no-such-folder" / "list.md")
+                self.assertEqual(codes(result), ["refusal-list-unreadable"])
+                self.assertNotIn("data_source", result)
 
 
 if __name__ == "__main__":
