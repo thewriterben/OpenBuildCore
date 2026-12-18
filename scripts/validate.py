@@ -32,6 +32,7 @@ tooling that can consume them.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import re
@@ -540,8 +541,8 @@ V1_RULES_BEYOND_SCHEMA = (
 )
 
 
-def _read_json(path: Path) -> tuple:
-    """Parse a file, noting every key that appears twice in one object.
+def _parse_json(text: str) -> tuple:
+    """Parse a text, noting every key that appears twice in one object.
 
     `json` keeps the last of two equal keys without a word, while a person
     reading the file sees the first, so such a file says two things. Keys
@@ -557,11 +558,16 @@ def _read_json(path: Path) -> tuple:
         doubled_per_object.append(doubled)
         return dict(pairs)
 
-    document = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=pairs_hook)
+    document = json.loads(text, object_pairs_hook=pairs_hook)
     duplicates = sorted({key for doubled in doubled_per_object for key in doubled})
     # The parser finishes the top-level object last.
     top = doubled_per_object[-1] if isinstance(document, dict) else set()
     return document, duplicates, top
+
+
+def _read_json(path: Path) -> tuple:
+    """Parse a file as `_parse_json` parses a text."""
+    return _parse_json(path.read_text(encoding="utf-8"))
 
 
 def _json_type(value) -> str:
@@ -1649,6 +1655,8 @@ class _InventoryV1(_ManifestV1):
     regexes = INVENTORY_V1_RE
     noun = "inventory"
     a_noun = "an inventory"
+    # Where the one text that may hold a link is found.
+    raw_where = INVENTORY_V1_RAW_WHERE_RE
 
     def __init__(self, path: Path, ids: set):
         super().__init__(path, ids, set())
@@ -1779,18 +1787,18 @@ class _InventoryV1(_ManifestV1):
         # A raw value is a quotation, held to printable ASCII by its own check:
         # a label may well hold a link, and nothing here follows one. A string
         # longer than any field allows is already refused.
-        if INVENTORY_V1_RAW_WHERE_RE.fullmatch(where) or len(text) > self.text_limits["text"]:
+        if self.raw_where.fullmatch(where) or len(text) > self.text_limits["text"]:
             return
         unseen = inventory_unseen(text)
         if unseen is not None:
             self.bad(where, f"contains U+{ord(unseen):04X}, a line break or a character that "
-                     "does not show; an inventory is read by people and by the assistant, "
+                     f"does not show; {self.a_noun} is read by people and by the assistant, "
                      "and what neither can see can hide or reorder what they read (T2)")
         if LINK_RE.search(text):
-            self.bad(where, "holds a link; an inventory holds none, and what a label says "
+            self.bad(where, f"holds a link; {self.a_noun} holds none, and what a label says "
                      "belongs in an evidence entry's raw_value, where nothing follows it")
         if SCRIPT_TAG_RE.search(text):
-            self.bad(where, "holds a script tag; an inventory holds no script")
+            self.bad(where, f"holds a script tag; {self.a_noun} holds no script")
 
 
 def check_inventory_v1(path: Path, doc: dict, ids: set) -> list:
@@ -1857,6 +1865,45 @@ def check_inventory_v0(path: Path, doc: dict, ids: set) -> list:
     return errors
 
 
+def _read_object(path: Path) -> tuple:
+    """A JSON file whose top level is an object: (document, problems, SHA-256).
+
+    The hash is of the bytes that were parsed, in hex, so what a caller checks
+    and what it hashes are one read of the file. It is None when the file
+    could not be opened.
+
+    The document is None when there is nothing a reader may use: the file
+    cannot be opened, it is not a JSON object, or an object in it holds a key
+    twice, so that a person reading it and the parser would take different
+    values. A file like that is reported for its doubled keys alone.
+    """
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        return None, [f"{path.name}: cannot be opened ({type(exc).__name__})"], None
+    digest = hashlib.sha256(data).hexdigest()
+    try:
+        doc, duplicates, _ = _parse_json(data.decode("utf-8"))
+    except UnicodeDecodeError:
+        return None, [f"{path.name}: is not UTF-8 text"], digest
+    except json.JSONDecodeError as exc:
+        return None, [f"{path.name}: invalid JSON: {exc}"], digest
+    except RecursionError:
+        return None, [f"{path.name}: nests too deeply to read"], digest
+    except ValueError as exc:
+        return None, [f"{path.name}: cannot be read as JSON: {exc}"], digest
+    if not isinstance(doc, dict):
+        return None, [f"{path.name}: the top level is {_json_type(doc)}, not an object"], digest
+
+    errors = [f"{path.name}: the key {_shown(key)} appears twice in one object; a reader sees "
+              "the first value and the parser keeps the last, so the file says two things"
+              for key in duplicates[:INVENTORY_PROBLEMS_SHOWN]]
+    if len(duplicates) > INVENTORY_PROBLEMS_SHOWN:
+        errors.append(f"{path.name}: {len(duplicates) - INVENTORY_PROBLEMS_SHOWN} more keys, "
+                      "each of which appears twice in one object")
+    return (None, errors, digest) if errors else (doc, [], digest)
+
+
 def read_inventory(path: Path, ids: set) -> tuple:
     """An inventory file and what is wrong with it: (document, problems).
 
@@ -1865,37 +1912,20 @@ def read_inventory(path: Path, ids: set) -> tuple:
     is refused by name rather than read by the nearest rules.
 
     The document comes back so that a reader checks and reads the same parse.
-    It is None when there is nothing a reader may use: the file cannot be
-    opened, it is not a JSON object, or an object in it holds a key twice, so that a person reading it
-    and the parser would take different values. A file like that is reported
-    for its doubled keys alone.
+    It is None when there is nothing a reader may use (see `_read_object`).
     """
-    try:
-        doc, duplicates, _ = _read_json(path)
-    except UnicodeDecodeError:
-        return None, [f"{path.name}: is not UTF-8 text"]
-    except json.JSONDecodeError as exc:
-        return None, [f"{path.name}: invalid JSON: {exc}"]
-    except RecursionError:
-        return None, [f"{path.name}: nests too deeply to read"]
-    except ValueError as exc:
-        return None, [f"{path.name}: cannot be read as JSON: {exc}"]
-    except OSError as exc:
-        return None, [f"{path.name}: cannot be opened ({type(exc).__name__})"]
-    if not isinstance(doc, dict):
-        return None, [f"{path.name}: the top level is {_json_type(doc)}, not an object"]
+    return read_inventory_hashed(path, ids)[:2]
 
-    errors = [f"{path.name}: the key {_shown(key)} appears twice in one object; a reader sees "
-              "the first value and the parser keeps the last, so the file says two things"
-              for key in duplicates[:INVENTORY_PROBLEMS_SHOWN]]
-    if len(duplicates) > INVENTORY_PROBLEMS_SHOWN:
-        errors.append(f"{path.name}: {len(duplicates) - INVENTORY_PROBLEMS_SHOWN} more keys, "
-                      "each of which appears twice in one object")
-    if errors:
-        return None, errors
+
+def read_inventory_hashed(path: Path, ids: set) -> tuple:
+    """`read_inventory`, and the SHA-256 of the file's bytes: (document, problems, hash)."""
+    doc, errors, digest = _read_object(path)
+    if doc is None:
+        return None, errors, digest
     if "schema_version" not in doc:
-        return doc, errors + [f"{path.name}: has no schema_version, so nothing says which "
-                              f"rules apply; this validator knows versions {INVENTORY_VERSIONS}"]
+        return doc, errors + [
+            f"{path.name}: has no schema_version, so nothing says which rules apply; "
+            f"this validator knows versions {INVENTORY_VERSIONS}"], digest
     version = doc["schema_version"]
     if type(version) is not int:
         errors.append(f"{path.name}: schema_version {_shown(version)} is "
@@ -1909,7 +1939,7 @@ def read_inventory(path: Path, ids: set) -> tuple:
         errors.append(f"{path.name}: schema_version {_shown(version)} is not a version this "
                       f"validator knows (it knows {INVENTORY_VERSIONS}); refusing rather than "
                       "guessing which rules apply")
-    return doc, errors
+    return doc, errors, digest
 
 
 def check_inventory(path: Path, ids: set) -> list:
@@ -1917,16 +1947,21 @@ def check_inventory(path: Path, ids: set) -> list:
     return read_inventory(path, ids)[1]
 
 
-def inventory_schema_v1_document() -> dict:
-    """The JSON Schema for a version 1 inventory, generated from the tables above."""
-    defs, put = _schema_defs(INVENTORY_V1_OBJECTS, INVENTORY_V1_OPTIONAL_KEYS,
-                             INVENTORY_V1_PATTERNS, {}, INVENTORY_V1_ENUMS,
-                             INVENTORY_V1_TEXT_LIMITS)
+def _inventory_scalar_defs(put) -> None:
+    """The scalars a version 1 inventory line is written in, as schema definitions."""
     put("count", {"type": "integer", "minimum": 1, "maximum": INVENTORY_MAX_COUNT})
     put("boolean", {"type": "boolean"})
     put("version_one", {"const": 1})
     put("raw", {"type": "string", "minLength": 1, "maxLength": INVENTORY_V1_RAW_LIMIT,
                 "pattern": f"^{INVENTORY_V1_RAW_PATTERN}$"})
+
+
+def inventory_schema_v1_document() -> dict:
+    """The JSON Schema for a version 1 inventory, generated from the tables above."""
+    defs, put = _schema_defs(INVENTORY_V1_OBJECTS, INVENTORY_V1_OPTIONAL_KEYS,
+                             INVENTORY_V1_PATTERNS, {}, INVENTORY_V1_ENUMS,
+                             INVENTORY_V1_TEXT_LIMITS)
+    _inventory_scalar_defs(put)
     return {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "openbuildcore/inventory.v1.schema.json",
@@ -1948,6 +1983,287 @@ def inventory_schema_v1_document() -> dict:
 def inventory_schema_v1_text() -> str:
     """The version 1 inventory schema file's exact text."""
     return json.dumps(inventory_schema_v1_document(), indent=2, ensure_ascii=False) + "\n"
+
+
+# -- inventory proposals -------------------------------------------------------
+#
+# A proposal is a list of changes to a version 1 inventory that a person reads
+# and confirms before anything applies it (the studio plan, contract C3;
+# ADR-0016). It is a file of its own with its own schema_version, and it is
+# defined by the tables below: schema/inventory-proposal.v1.schema.json is
+# generated from them, and a test fails when the file and the tables differ.
+#
+# A change that adds or changes a line carries the whole line as it would be.
+# So a proposed line is checked by the inventory's own tables and rule methods,
+# and not by a second copy of them that could drift.
+
+PROPOSAL_VERSIONS = "1"
+# The most one proposal holds. A person confirms a proposal by reading what it
+# would do, and the bound keeps that a thing a person can read. The number is
+# a choice (ADR-0016), not a measurement.
+PROPOSAL_MAX_CHANGES = 200
+
+PROPOSAL_V1_ENUMS = {
+    "op": ("add", "change", "remove"),
+    **INVENTORY_V1_ENUMS,
+}
+# The inventory's objects that a proposal carries, exactly as the inventory
+# defines them.
+PROPOSAL_V1_CARRIED = ("item", "quantity", "evidence", "scan_record", "decoder", "event")
+PROPOSAL_V1_OBJECTS = {
+    "proposal": {
+        "schema_version": ("version_one", False),
+        "proposal_id": ("id", False),
+        "made_at": ("instant", False),
+        "made_by": ("short_text", False),
+        "inventory_sha256": ("sha256", False),
+        "note": ("text", True),
+        "changes": (("list", "change"), False),
+    },
+    "change": {
+        "op": ("enum:op", False),
+        "item_id": ("id", False),
+        "item": ("item", True),
+        "reason": ("short_text", False),
+    },
+    **{name: INVENTORY_V1_OBJECTS[name] for name in PROPOSAL_V1_CARRIED},
+}
+PROPOSAL_V1_RAW_WHERE_RE = re.compile(
+    r"changes\[[0-9]+\]\.item\.evidence\[[0-9]+\]\.raw_value")
+
+PROPOSAL_V1_MEANINGS = (
+    "A proposal is a list of changes to one version 1 inventory. It changes nothing by "
+    "itself: a person reads what it would do and confirms it, and applying it is a step "
+    "this version does not define.",
+    "inventory_sha256 is the SHA-256 of the inventory file the proposal was made against, "
+    "taken over the file's bytes.",
+    "made_by is who or what wrote the proposal, and made_at is when, in UTC.",
+    "A change names one line by item_id: add puts a new line in, change replaces the line "
+    "with the one given, remove takes the line out.",
+    "item is the whole line as it would be after the change, written as an inventory line "
+    "is written, with the evidence it rests on. It is null on a remove.",
+    "reason is why the change is proposed, in words a person can check.",
+)
+
+PROPOSAL_V1_RULES_BEYOND_SCHEMA = (
+    "No key appears twice in one object, and one proposal names an item_id in one change.",
+    "An add and a change carry a line, and the line's item_id is the change's. A remove "
+    "carries none.",
+    "A carried line is held to every rule of a version 1 inventory line, as "
+    "inventory.v1.schema.json lists them: its part and its candidates are in the "
+    "registry, its confidence class has the evidence it rests on, each evidence entry "
+    "shows what its kind rests on, and its history does not run backwards.",
+    "Every string is held to the inventory's rules for strings: none holds a character a "
+    "reader cannot see, and none but a raw value holds a link or a script tag. Nothing "
+    "nests more than 32 levels deep.",
+    f"A proposal holds at most {PROPOSAL_MAX_CHANGES} changes.",
+)
+
+# What is checked when a proposal is laid over an inventory (`proposal_outcome`).
+# A schema cannot say these: they are about two files.
+PROPOSAL_V1_RULES_AGAINST_INVENTORY = (
+    "The inventory is a valid version 1 file.",
+    "inventory_sha256 is the SHA-256 of the inventory file's bytes as they are now. A file "
+    "changed in any way since the proposal was made, a line the proposal does not name "
+    "included, is another file, and the proposal is out of date.",
+    "An add names an item_id the inventory does not hold. A change and a remove name one "
+    "it holds.",
+    "A change changes something.",
+    "A change keeps the line's history: the events already there stay as they are, in "
+    "order, and new ones follow them.",
+    "Added lines follow the lines already there, in the proposal's order, and a changed "
+    "line stays where it was.",
+)
+
+
+class _ProposalV1(_InventoryV1):
+    """One version 1 proposal: the inventory's walk and line rules, over the proposal tables."""
+
+    objects = PROPOSAL_V1_OBJECTS
+    enums = PROPOSAL_V1_ENUMS
+    noun = "proposal"
+    a_noun = "a proposal"
+    raw_where = PROPOSAL_V1_RAW_WHERE_RE
+
+    def rules(self, doc: dict) -> None:
+        seen = {}
+        for index, change in enumerate(_as_list(_as_dict(doc).get("changes"))):
+            if not isinstance(change, dict):
+                continue
+            at = f"changes[{index}]"
+            item_id = change.get("item_id")
+            if isinstance(item_id, str):
+                if item_id in seen:
+                    self.bad(_join(at, "item_id"), f"{_shown(item_id)} is also the item_id of "
+                             f"changes[{seen[item_id]}]; one proposal changes a line once")
+                else:
+                    seen[item_id] = index
+            self.carried_rules(at, change)
+
+    def carried_rules(self, at: str, change: dict) -> None:
+        op, item = change.get("op"), change.get("item")
+        where = _join(at, "item")
+        # A missing field or an unknown op is the structure walk's to report, once.
+        if "item" in change and isinstance(op, str) and op in self.enums["op"]:
+            if op == "remove" and item is not None:
+                self.bad(where, "is set on a remove; a removal carries no line, so write null")
+            if op != "remove" and item is None:
+                self.bad(where, f"is null, and the op is {op}; an add and a change carry the "
+                         "whole line as it would be")
+        if not isinstance(item, dict):
+            return
+        inner, outer = item.get("item_id"), change.get("item_id")
+        if isinstance(inner, str) and isinstance(outer, str) and inner != outer:
+            self.bad(_join(where, "item_id"), f"{_shown(inner)} is not the change's item_id, "
+                     f"{_shown(outer)}; a change names its line once")
+        self.identity_rules(where, item)
+        self.evidence_rules(where, item)
+        self.history_rules(where, item)
+
+
+def check_proposal_v1(path: Path, doc: dict, ids: set) -> list:
+    """Check a version 1 proposal by itself: structure, rules across fields, the content scan.
+
+    A proposal over the limit is refused for that alone, before anything walks
+    it: a hostile file is not given a check as long as itself.
+    """
+    changes = doc.get("changes")
+    if isinstance(changes, list) and len(changes) > PROPOSAL_MAX_CHANGES:
+        return [f"{path.name}: changes: holds {len(changes)} changes; the limit is "
+                f"{PROPOSAL_MAX_CHANGES}, because a person reads every one before confirming"]
+    proposal = _ProposalV1(path, ids)
+    proposal.obj("", doc, "proposal")
+    proposal.rules(doc)
+    proposal.scan(doc)
+    return proposal.errors
+
+
+def read_proposal(path: Path, ids: set) -> tuple:
+    """A proposal file and what is wrong with it, the inventory aside: (document, problems).
+
+    As `read_inventory` reads an inventory: the file's `schema_version` picks
+    the rules, there is one version, and any other value is refused by name.
+    The document is None when there is nothing a reader may use.
+    """
+    doc, errors, _ = _read_object(path)
+    if doc is None:
+        return None, errors
+    if "schema_version" not in doc:
+        return doc, [f"{path.name}: has no schema_version, so nothing says which rules apply; "
+                     f"this validator knows version {PROPOSAL_VERSIONS} of a proposal"]
+    version = doc["schema_version"]
+    if type(version) is not int:
+        return doc, [f"{path.name}: schema_version {_shown(version)} is {_json_type(version)}, "
+                     f"not an integer; this validator knows version {PROPOSAL_VERSIONS} of a "
+                     "proposal"]
+    if version != 1:
+        return doc, [f"{path.name}: schema_version {_shown(version)} is not a version of a "
+                     f"proposal this validator knows (it knows {PROPOSAL_VERSIONS}); refusing "
+                     "rather than guessing which rules apply"]
+    return doc, check_proposal_v1(path, doc, ids)
+
+
+def check_proposal(path: Path, ids: set) -> list:
+    """Check a proposal file by itself, by the rules of the version it names."""
+    return read_proposal(path, ids)[1]
+
+
+def proposal_base_problem(proposal: dict, inventory_sha256: str):
+    """Why `proposal` may not be laid over this inventory file, or None when it may.
+
+    `proposal` is a valid version 1 proposal, so `proposal["inventory_sha256"]`
+    is 64 lowercase hex characters: the hash of the inventory file the proposal
+    was made against. `inventory_sha256` is the same kind of hash, of the
+    inventory file as it is now.
+
+    A proposal is tied to the exact file (ADR-0016): any change to the file's
+    bytes since, a line the proposal does not name included, makes the proposal
+    out of date. What a person confirmed is then what would be laid over the
+    file, and nothing that person did not see.
+    """
+    made_against = proposal["inventory_sha256"]
+    if made_against != inventory_sha256:
+        return (f"the proposal was made against the inventory file {made_against[:12]}, and "
+                f"the file is now {inventory_sha256[:12]}; the inventory has changed since, "
+                "so make the proposal again from the file as it is")
+    return None
+
+
+def proposal_outcome(path: Path, proposal: dict, inventory: dict, inventory_sha256: str) -> tuple:
+    """What a proposal would make of an inventory: (lines, problems).
+
+    Both documents are valid version 1 files; a caller checks that first.
+    `lines` is the inventory's list of lines as it would be, and it is None
+    when there is a problem: half a proposal is not laid over anything. Nothing
+    is written, and neither document is changed.
+    """
+    stale = proposal_base_problem(proposal, inventory_sha256)
+    if stale:
+        return None, [f"{path.name}: inventory_sha256: {stale}"]
+    lines = list(inventory["items"] or [])
+    place = {line["item_id"]: index for index, line in enumerate(lines)}
+    problems = []
+    for index, change in enumerate(proposal["changes"]):
+        op, item_id, after = change["op"], change["item_id"], change["item"]
+        said = f"{path.name}: changes[{index}]: "
+        if op == "add":
+            if item_id in place:
+                problems.append(f"{said}adds {_shown(item_id)}, and the inventory holds a line "
+                                f"of that item_id (items[{place[item_id]}]); a new line takes "
+                                "a new id, and a held line is changed")
+            else:
+                lines.append(after)
+            continue
+        if item_id not in place:
+            problems.append(f"{said}the op is {op} and the inventory holds no line with the "
+                            f"item_id {_shown(item_id)}")
+        elif op == "remove":
+            lines[place[item_id]] = None
+        else:
+            before = lines[place[item_id]]
+            kept = before["history"] or []
+            if after == before:
+                problems.append(f"{said}changes nothing: the line given is the line held")
+            elif (after["history"] or [])[:len(kept)] != kept:
+                problems.append(f"{said}does not keep the history of {_shown(item_id)}; the "
+                                f"{len(kept)} event(s) already there stay as they are, and "
+                                "new ones follow them")
+            else:
+                lines[place[item_id]] = after
+    if problems:
+        return None, problems
+    return [line for line in lines if line is not None], []
+
+
+def proposal_schema_v1_document() -> dict:
+    """The JSON Schema for a version 1 proposal, generated from the tables above."""
+    defs, put = _schema_defs(PROPOSAL_V1_OBJECTS, INVENTORY_V1_OPTIONAL_KEYS,
+                             INVENTORY_V1_PATTERNS, {}, PROPOSAL_V1_ENUMS,
+                             INVENTORY_V1_TEXT_LIMITS)
+    _inventory_scalar_defs(put)
+    defs["proposal"]["properties"]["changes"]["maxItems"] = PROPOSAL_MAX_CHANGES
+    return {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "openbuildcore/inventory-proposal.v1.schema.json",
+        "title": "OpenBuildCore inventory proposal, schema version 1",
+        "$comment": ("Generated from the tables in scripts/validate.py by "
+                     "`python scripts/validate.py --write-inventory-proposal-v1-schema`. "
+                     "Edit the tables, not this file (ADR-0016)."),
+        "description": ("An inventory proposal, version 1 (ADR-0016): changes to a version 1 "
+                        "inventory, for a person to read and confirm. What the fields mean: "
+                        + " ".join(PROPOSAL_V1_MEANINGS) + " This schema is the shape. "
+                        "scripts/validate.py enforces it, and these rules beyond it: "
+                        + " ".join(PROPOSAL_V1_RULES_BEYOND_SCHEMA) + " When a proposal is "
+                        "laid over an inventory, scripts/validate.py also holds it to these: "
+                        + " ".join(PROPOSAL_V1_RULES_AGAINST_INVENTORY)),
+        "$ref": "#/$defs/proposal",
+        "$defs": defs,
+    }
+
+
+def proposal_schema_v1_text() -> str:
+    """The version 1 proposal schema file's exact text."""
+    return json.dumps(proposal_schema_v1_document(), indent=2, ensure_ascii=False) + "\n"
 
 
 # -- machine records -----------------------------------------------------------
@@ -2428,7 +2744,16 @@ def main() -> int:
     parser.add_argument("--write-inventory-v1-schema", action="store_true",
                         help="write schema/inventory.v1.schema.json from the inventory's "
                              "version 1 tables and exit")
+    parser.add_argument("--write-inventory-proposal-v1-schema", action="store_true",
+                        help="write schema/inventory-proposal.v1.schema.json from the "
+                             "proposal's version 1 tables and exit")
     args = parser.parse_args()
+
+    if args.write_inventory_proposal_v1_schema:
+        target = ROOT / "schema" / "inventory-proposal.v1.schema.json"
+        target.write_text(proposal_schema_v1_text(), encoding="utf-8", newline="\n")
+        print(f"wrote {target.relative_to(ROOT).as_posix()}")
+        return 0
 
     if args.write_inventory_v1_schema:
         target = ROOT / "schema" / "inventory.v1.schema.json"

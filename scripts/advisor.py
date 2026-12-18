@@ -101,7 +101,15 @@ def read_inventory(path: Path, registry: dict) -> dict:
                 "estimated": None, "unidentified": []}
     if problems:
         raise _refusal(1, problems)
+    return held_in_v1(doc)
 
+
+def held_in_v1(doc: dict) -> dict:
+    """What a valid version 1 inventory document says is held, as `read_inventory` gives it.
+
+    Apart from the file, so that an inventory that exists only as a document,
+    such as the one a proposal would make, is read by the same lines.
+    """
     owned: dict[str, int] = {}
     probably: dict[str, int] = {}
     estimated: dict[str, int] = {}

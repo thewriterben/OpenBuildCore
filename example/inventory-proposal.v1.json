@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "proposal_id": "example-proposal",
+  "made_at": "2026-12-18T00:00:00Z",
+  "made_by": "example",
+  "inventory_sha256": "87e26f0adf7add2b559458c0e4c615f71b53b4b4bc681d2b0209569af1d0c19e",
+  "note": "An example. It is made against example/inventory.v1.json, and `python scripts/proposal.py example/inventory-proposal.v1.json --inventory example/inventory.v1.json` shows what it would do.",
+  "changes": [
+    {
+      "op": "add",
+      "item_id": "bme280-spare",
+      "item": {
+        "item_id": "bme280-spare",
+        "part_id": "electronic/bme280",
+        "candidates": null,
+        "confidence": "confirmed_by_user",
+        "bin": false,
+        "quantity": {
+          "count": 1,
+          "method": "counted-by-user"
+        },
+        "location": null,
+        "evidence": null,
+        "history": null,
+        "note": null
+      },
+      "reason": "A second BME280 breakout, found in the parts drawer and counted."
+    },
+    {
+      "op": "change",
+      "item_id": "r-0603-bin",
+      "item": {
+        "item_id": "r-0603-bin",
+        "part_id": "electronic/r-0603",
+        "candidates": null,
+        "confidence": "confirmed_by_user",
+        "bin": true,
+        "quantity": {
+          "count": 82,
+          "method": "counted-by-user"
+        },
+        "location": null,
+        "evidence": null,
+        "history": [
+          {
+            "at": "2026-12-18T00:00:00Z",
+            "what": "Counted by hand: 82."
+          }
+        ],
+        "note": "A bin of loose resistors, counted by hand."
+      },
+      "reason": "The bin was counted by hand; the weighed figure was an estimate."
+    },
+    {
+      "op": "remove",
+      "item_id": "raspberry-pi-4",
+      "item": null,
+      "reason": "The board was given away."
+    }
+  ]
+}
