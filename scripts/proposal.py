@@ -10,8 +10,10 @@ contract C3). This shows what the proposal would make of the inventory: every
 change with the line before and after, and what would then be held.
 
 It is a read. Nothing here opens a file for writing, and the inventory is the
-same file after a preview as before it. Applying a proposal is a different
-step, and this repository does not have one.
+same file after a preview as before it. A preview ends with the SHA-256 of the
+proposal file. Applying the proposal is a different step,
+`scripts/apply_proposal.py`, which takes that hash as the confirmation and
+lays the proposal over the inventory by the same check, `lay` (ADR-0017).
 
 A preview is refused, with the reasons, when
 
@@ -33,6 +35,7 @@ import hashlib
 import json
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import advisor  # noqa: E402
@@ -42,7 +45,7 @@ import validate  # noqa: E402
 ITEM_FIELDS = tuple(validate.INVENTORY_V1_OBJECTS["item"])
 
 
-def _refused(problems: list) -> dict:
+def refused(problems: list) -> dict:
     """A refusal: how many problems, and the first few of them.
 
     The rest are counted and not listed, so a refusal does not grow with the
@@ -87,37 +90,70 @@ def holdings_changed(before: dict, after: dict) -> list:
     return moved
 
 
-def preview(proposal_path: Path, inventory_path: Path, registry: dict) -> dict:
-    """What `proposal_path` would make of the inventory at `inventory_path`.
+class Laid(NamedTuple):
+    """A proposal laid over an inventory, both read and checked.
 
-    The answer's `status` is `preview` or `refused`. Nothing is written.
+    Each document comes with the SHA-256 of the bytes it was parsed from.
+    `lines` is the inventory's list of lines as the proposal leaves it, and
+    `result` the whole inventory document it makes, which the validator has
+    accepted.
     """
-    ids = set(registry)
-    inventory, problems, digest = validate.read_inventory_hashed(inventory_path, ids)
-    if inventory is None or problems:
-        return _refused(problems)
-    if inventory["schema_version"] != 1:
-        return _refused([f"{inventory_path.name}: is a version 0 inventory; a proposal names "
-                         "lines by item_id, and only a version 1 line has one"])
-    proposal, problems = validate.read_proposal(proposal_path, ids)
-    if proposal is None or problems:
-        return _refused(problems)
-    lines, problems = validate.proposal_outcome(proposal_path, proposal, inventory, digest)
-    if problems:
-        return _refused(problems)
+    inventory: dict
+    inventory_sha256: str
+    proposal: dict
+    proposal_sha256: str
+    lines: list
+    result: dict
 
-    # What comes out is shown only when the validator accepts it as an
+
+def lay(proposal_path: Path, inventory_path: Path, ids: set) -> tuple:
+    """The proposal at `proposal_path` laid over the inventory at `inventory_path`.
+
+    Returns (laid, problems): a `Laid` and no problems, or None and the
+    reasons. A preview and an apply both make this one check, so what a person
+    is shown and what is written are one answer (ADR-0017). Nothing is written.
+    """
+    inventory, problems, inventory_sha256 = validate.read_inventory_hashed(inventory_path, ids)
+    if inventory is None or problems:
+        return None, problems
+    if inventory["schema_version"] != 1:
+        return None, [f"{inventory_path.name}: is a version 0 inventory; a proposal names "
+                      "lines by item_id, and only a version 1 line has one"]
+    proposal, problems, proposal_sha256 = validate.read_proposal_hashed(proposal_path, ids)
+    if proposal is None or problems:
+        return None, problems
+    lines, problems = validate.proposal_outcome(proposal_path, proposal, inventory,
+                                                inventory_sha256)
+    if problems:
+        return None, problems
+
+    # What comes out is used only when the validator accepts it as an
     # inventory. The rules above are meant to make that certain; this is the
     # check that they did.
     result = {**inventory, "items": lines or None}
     problems = validate.check_inventory_v1(inventory_path, result, ids)
     if problems:
-        return _refused(["the inventory this proposal would make does not pass the validator; "
-                         "that is a fault in the proposal check, not in the proposal"] + problems)
+        return None, ["the inventory this proposal would make does not pass the validator; "
+                      "that is a fault in the proposal check, not in the proposal"] + problems
+    return Laid(inventory, inventory_sha256, proposal, proposal_sha256, lines, result), []
 
-    held = {line["item_id"]: line for line in inventory["items"] or []}
+
+def preview(proposal_path: Path, inventory_path: Path, registry: dict) -> dict:
+    """What `proposal_path` would make of the inventory at `inventory_path`.
+
+    The answer's `status` is `preview` or `refused`. Nothing is written.
+    """
+    laid, problems = lay(proposal_path, inventory_path, set(registry))
+    if laid is None:
+        return refused(problems)
+    return preview_of(laid, inventory_path.name)
+
+
+def preview_of(laid: Laid, inventory_name: str) -> dict:
+    """A laid proposal as a preview shows it: each change, and what is then held."""
+    held = {line["item_id"]: line for line in laid.inventory["items"] or []}
     changes = []
-    for change in proposal["changes"]:
+    for change in laid.proposal["changes"]:
         before, after = held.get(change["item_id"]), change["item"]
         changes.append({
             "op": change["op"], "item_id": change["item_id"], "reason": change["reason"],
@@ -125,13 +161,16 @@ def preview(proposal_path: Path, inventory_path: Path, registry: dict) -> dict:
                                if change["op"] == "change" else None),
             "before": shown_line(before), "after": shown_line(after),
         })
-    held_before, held_after = advisor.held_in_v1(inventory), advisor.held_in_v1(result)
+    about = {key: laid.proposal[key] for key in ("proposal_id", "made_at", "made_by", "note")}
+    about["sha256"] = laid.proposal_sha256
+    held_before = advisor.held_in_v1(laid.inventory)
+    held_after = advisor.held_in_v1(laid.result)
     return {
         "status": "preview",
-        "proposal": {key: proposal[key] for key in ("proposal_id", "made_at", "made_by", "note")},
-        "inventory": {"file": inventory_path.name, "sha256": digest,
-                      "proposal_made_against_sha256": proposal["inventory_sha256"],
-                      "lines_before": len(held), "lines_after": len(lines)},
+        "proposal": about,
+        "inventory": {"file": inventory_name, "sha256": laid.inventory_sha256,
+                      "proposal_made_against_sha256": laid.proposal["inventory_sha256"],
+                      "lines_before": len(held), "lines_after": len(laid.lines)},
         "changes": changes,
         "holdings_changed": holdings_changed(held_before, held_after),
         "held_after": held_after,
@@ -179,18 +218,43 @@ def _field_text(field: str, value) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
+def refusal_text(result: dict, headline: str) -> str:
+    """A refusal as text: the headline, each problem listed, and how many more."""
+    out = [headline]
+    out.extend(f"  {problem}" for problem in result["problems"])
+    more = result["problem_count"] - len(result["problems"])
+    if more:
+        out.append(f"  and {more} more")
+    return "\n".join(out)
+
+
+def op_counts(result: dict) -> dict:
+    """How many changes of each op a preview holds."""
+    return {op: sum(change["op"] == op for change in result["changes"])
+            for op in validate.PROPOSAL_V1_ENUMS["op"]}
+
+
+def holdings_text(moved_parts: list) -> list:
+    """The parts whose totals move, as lines of text, or no lines when none move."""
+    if not moved_parts:
+        return []
+    out = ["\nHeld, before and after:"]
+    for moved in moved_parts:
+        owned, probably = moved["owned"], moved["probably_have"]
+        text = f"  {moved['part_id']:<28} owned {owned['before']} -> {owned['after']}"
+        if probably["before"] or probably["after"]:
+            text += f", probably have {probably['before']} -> {probably['after']}"
+        out.append(text)
+    return out
+
+
 def render(result: dict) -> str:
     if result["status"] == "refused":
-        out = [f"Refused: {result['problem_count']} problem(s). Nothing was written."]
-        out.extend(f"  {problem}" for problem in result["problems"])
-        more = result["problem_count"] - len(result["problems"])
-        if more:
-            out.append(f"  and {more} more")
-        return "\n".join(out)
+        return refusal_text(result, f"Refused: {result['problem_count']} problem(s). "
+                                    "Nothing was written.")
 
     proposal, inventory = result["proposal"], result["inventory"]
-    count = {op: sum(change["op"] == op for change in result["changes"])
-             for op in validate.PROPOSAL_V1_ENUMS["op"]}
+    count = op_counts(result)
     out = [
         f"Proposal {proposal['proposal_id']}, made {proposal['made_at']} by "
         f"{proposal['made_by']}",
@@ -211,15 +275,11 @@ def render(result: dict) -> str:
         else:
             line = change["after"] if change["op"] == "add" else change["before"]
             out.extend(f"  {text}" for text in _line_text(line))
-    if result["holdings_changed"]:
-        out.append("\nHeld, before and after:")
-        for moved in result["holdings_changed"]:
-            owned, probably = moved["owned"], moved["probably_have"]
-            text = f"  {moved['part_id']:<28} owned {owned['before']} -> {owned['after']}"
-            if probably["before"] or probably["after"]:
-                text += f", probably have {probably['before']} -> {probably['after']}"
-            out.append(text)
-    out.append("\nThis is a preview. Nothing was written, and nothing here applies a proposal.")
+    out.extend(holdings_text(result["holdings_changed"]))
+    out.append("\nThis is a preview. Nothing was written. To apply it to the inventory in "
+               "the store, confirm it by this proposal file's SHA-256:")
+    out.append("  python scripts/apply_proposal.py apply <proposal file> --confirm "
+               + proposal["sha256"])
     return "\n".join(out)
 
 
