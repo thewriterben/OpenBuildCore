@@ -742,6 +742,69 @@ class ServerTests(_Case):
         self.assertEqual(set(answers["shopping_list"]["data_source"]),
                          {"inventory", "machines", "example_data", "note"})
 
+    def test_a_version_1_inventory_comes_back_in_three_groups(self):
+        # ADR-0015. Every value here is invented for the test.
+        server = self.server
+        folder = self.new_store()
+        label_text = "{pm:INVENTED-0603,qty:40}"
+
+        def line(item_id, part_id, confidence, count, method, evidence=None, candidates=None):
+            return {"item_id": item_id, "part_id": part_id, "candidates": candidates,
+                    "confidence": confidence, "bin": False,
+                    "quantity": {"count": count, "method": method}, "location": None,
+                    "evidence": evidence, "history": None, "note": None}
+
+        def seen(kind):
+            return [{"kind": kind, "image_sha256": "a" * 64, "scan_record": None,
+                     "decoder": {"name": "invented-decoder", "version": "0.1"},
+                     "raw_value": label_text}]
+
+        (folder / "inventory.json").write_text(json.dumps({
+            "schema_version": 1, "owner": None, "note": None, "items": [
+                line("mine", "boards/mine", "confirmed_by_user", 3, "counted-by-user"),
+                line("bag", "electronic/bag", "decoded_label", 40, "read-from-label",
+                     seen("distributor-label")),
+                line("guess", "electronic/guess", "inferred", 2, "counted-by-user",
+                     seen("marking-ocr")),
+                line("mystery", None, None, 1, "counted-by-user",
+                     candidates=["electronic/guess"]),
+            ]}), encoding="utf-8")
+        data = self.tmp / "parts" / "data"
+        data.mkdir(parents=True)
+        for number, part_id in enumerate(("boards/mine", "electronic/bag", "electronic/guess")):
+            (data / f"{number}.json").write_text(json.dumps(
+                {"id": part_id, "name": "Test part", "attributes": {"capabilities": []}}),
+                encoding="utf-8")
+        with environment(OBC_STORE=folder, OPC_DIR=self.tmp / "parts"):
+            answer = server.inventory()
+            (folder / "inventory.json").write_text(json.dumps(
+                {"schema_version": 1, "owner": None, "note": None,
+                 "items": [line("mine", "boards/ghost", "confirmed_by_user", 3,
+                                "counted-by-user")]}), encoding="utf-8")
+            with self.assertRaises(ValueError) as refusal:
+                server.inventory()
+            with self.assertRaises(ValueError):
+                server.what_can_i_build()
+        self.assertEqual(answer["schema_version"], 1)
+        self.assertEqual([(i["part_id"], i["qty"], i["qty_estimated"]) for i in answer["items"]],
+                         [("boards/mine", 3, 0), ("electronic/bag", 40, 40)])
+        self.assertEqual([(i["part_id"], i["qty"]) for i in answer["probably_have"]],
+                         [("electronic/guess", 2)])
+        self.assertEqual(answer["unidentified"],
+                         [{"item_id": "mystery", "count": 1, "location": None,
+                           "candidates": ["electronic/guess"]}])
+        self.assertNotIn(label_text, json.dumps(answer))
+        self.assertIn("not a valid version 1 file", str(refusal.exception))
+
+    def test_a_version_0_inventory_does_not_say_what_was_estimated(self):
+        server = self.server
+        parts = self.registry_for(ROOT / "example" / "inventory.json")
+        with environment(OPC_DIR=parts):
+            answer = server.inventory()
+        self.assertEqual(answer["schema_version"], 0)
+        self.assertEqual({item["qty_estimated"] for item in answer["items"]}, {None})
+        self.assertEqual((answer["probably_have"], answer["unidentified"]), ([], []))
+
     def test_with_a_store_the_answers_are_the_users_and_say_so(self):
         server = self.server
         folder = self.new_store()

@@ -36,7 +36,8 @@ import json
 import math
 import re
 import sys
-from datetime import date
+import unicodedata
+from datetime import date, datetime
 from pathlib import Path
 
 import store
@@ -655,6 +656,9 @@ class _ManifestV1:
     scalars = V1_SCALARS
     patterns = V1_PATTERNS
     regexes = V1_RE
+    # What a message calls the document being checked.
+    noun = "manifest"
+    a_noun = "a manifest"
 
     def __init__(self, path: Path, ids: set, capabilities: set):
         self.path = path
@@ -663,7 +667,7 @@ class _ManifestV1:
         self.errors = []
 
     def bad(self, where: str, message: str) -> None:
-        self.errors.append(f"{self.path.name}: {where or '(manifest)'}: {message}")
+        self.errors.append(f"{self.path.name}: {where or f'({self.noun})'}: {message}")
 
     # -- structure ------------------------------------------------------------
 
@@ -1244,8 +1248,8 @@ class _ManifestV1:
         while stack:
             where, value, depth = stack.pop()
             if depth > V1_MAX_DEPTH:
-                self.bad(where, f"nests more than {V1_MAX_DEPTH} levels deep; a manifest is a "
-                         "few levels deep, and the check stops here")
+                self.bad(where, f"nests more than {V1_MAX_DEPTH} levels deep; {self.a_noun} is "
+                         "a few levels deep, and the check stops here")
                 return
             if isinstance(value, dict):
                 stack.extend((_join(where, key), item, depth + 1)
@@ -1425,27 +1429,525 @@ def check_axis_calibration(path: Path, where: str, machine: dict) -> list:
     return errors
 
 
-def check_inventory(path: Path, ids: set) -> list:
-    errors = []
-    try:
-        doc = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
-        return [f"{path.name}: invalid JSON: {exc}"]
+# -- inventory -----------------------------------------------------------------
+#
+# Version 0 is a list of part ids and quantities. Version 1 (ADR-0015; the
+# studio plan's contract C3) keeps the list and makes each line say how its
+# part was identified, on what evidence, and how its count was arrived at. The
+# file's own schema_version is the switch, as a manifest's is (ADR-0008): one
+# file is read whole by one version's rules.
 
-    if doc.get("schema_version") != 0:
-        errors.append(f"{path.name}: schema_version must be 0")
-    for index, item in enumerate(doc.get("items", [])):
+INVENTORY_VERSIONS = "0 and 1"
+
+INVENTORY_V1_PATTERNS = {
+    "id": V1_PATTERNS["id"],
+    "part_id": V1_PATTERNS["part_id"],
+    "sha256": V1_PATTERNS["sha256"],
+    "decoder_name": V1_PATTERNS["library_name"],
+    "version": V1_PATTERNS["version"],
+    # RFC 3339 in UTC, to the second: one spelling for one moment.
+    "instant": r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z",
+}
+INVENTORY_V1_RE = {name: re.compile(pattern) for name, pattern in INVENTORY_V1_PATTERNS.items()}
+
+INVENTORY_V1_ENUMS = {
+    # The studio plan's three classes, spelled as section 9.2 spells them.
+    "confidence": ("decoded_label", "inferred", "confirmed_by_user"),
+    # Every line says how its count was arrived at; only the first is a count.
+    "count_method":("counted-by-user", "read-from-label", "estimated-from-picture", "weighed"),
+    # The plan's five machine tiers and a plain picture. A person's confirmation
+    # is a confidence class and not a kind of evidence.
+    "evidence_kind": ("distributor-label", "own-label", "module-match", "marking-ocr",
+                      "lcr-measurement", "picture"),
+}
+
+# The one method that makes a count a count. Every other method is an estimate.
+INVENTORY_V1_COUNTED = ("counted-by-user",)
+
+def inventory_count_is_estimate(quantity: dict) -> bool:
+    """Whether a valid version 1 quantity is an estimate and not a count."""
+    return quantity["method"] not in INVENTORY_V1_COUNTED
+
+
+# What an evidence entry of each kind cannot leave null: without these the
+# entry names a kind and shows nothing for it.
+INVENTORY_V1_EVIDENCE_NEEDS = {
+    "distributor-label": ("decoder", "raw_value"),
+    "own-label": ("decoder", "raw_value"),
+    "module-match": ("image_sha256", "decoder"),
+    "marking-ocr": ("image_sha256", "decoder", "raw_value"),
+    "lcr-measurement": ("raw_value",),
+    "picture": ("image_sha256",),
+}
+
+# The evidence a confidence class rests on (studio plan, section 9.2): a line
+# of that class carries at least one entry of one of these kinds. A person's
+# confirmation is the class itself and needs no entry.
+INVENTORY_V1_CLASS_EVIDENCE = {
+    "decoded_label": ("distributor-label",),
+    "inferred": ("module-match", "marking-ocr", "lcr-measurement"),
+}
+
+# The evidence a count's method names as its source: a count read from a label
+# with no label on the line was read from nothing.
+INVENTORY_V1_METHOD_EVIDENCE = {
+    "read-from-label": ("distributor-label",),
+}
+
+INVENTORY_V1_TEXT_LIMITS = {"short_text": 200, "text": 2000}
+INVENTORY_V1_RAW_LIMIT = 1024
+INVENTORY_V1_RAW_PATTERN = r"[ -~]+"
+INVENTORY_V1_RAW_RE = re.compile(INVENTORY_V1_RAW_PATTERN)
+INVENTORY_V1_RAW_WHERE_RE = re.compile(r"items\[[0-9]+\]\.evidence\[[0-9]+\]\.raw_value")
+INVENTORY_V1_SCALARS = (*INVENTORY_V1_TEXT_LIMITS, "count", "boolean", "version_one", "raw")
+# The most one line may hold, in either version. A reader adds the lines of a
+# part, and a sum of bounded counts is a number every reader can print.
+INVENTORY_MAX_COUNT = 1_000_000
+
+# What a reader cannot see. The categories are Unicode's: control, format,
+# surrogate, private use, unassigned, line separator, paragraph separator.
+# They are read from the tables of the Python that runs the check: a code
+# point those tables do not assign is refused, so a character Unicode adds
+# later is refused by a Python that does not know it yet.
+INVENTORY_V1_UNSEEN_CATEGORIES = ("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp")
+# Characters outside those categories that draw as nothing or as a gap: the
+# grapheme joiner, the Hangul fillers, two Khmer vowels, the Mongolian
+# selectors, the blank braille cell, the variation selectors, the object
+# replacement character, the Khitan filler, the null notehead, and the code
+# points Unicode sets aside as ignorable. A combining mark is not here: a text
+# of nothing but combining marks is accepted.
+INVENTORY_V1_BLANK_RE = re.compile(
+    "[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0"
+    "\ufff0-\ufff8\ufffc\U00016fe4\U0001d159\U000e0000-\U000e0fff]")
+
+
+def inventory_unseen(text: str):
+    """A character in `text` that a reader cannot see, or None when all show.
+
+    When a text holds several, which one comes back goes by kind and not by
+    position. A line break counts: every text in an inventory is one line. A
+    space separator (a no-break or an ideographic space, say) does not; the
+    zero-width space does, as a format character.
+    """
+    found = CONTROL_RE.search(text) or INVENTORY_V1_BLANK_RE.search(text)
+    if found:
+        return found.group()
+    if "\n" in text:
+        return "\n"
+    if text.isascii():
+        return None
+    return next((char for char in text
+                 if unicodedata.category(char) in INVENTORY_V1_UNSEEN_CATEGORIES), None)
+
+
+INVENTORY_V1_OBJECTS = {
+    "inventory": {
+        "schema_version": ("version_one", False),
+        "owner": ("short_text", True),
+        "note": ("text", True),
+        "items": (("list", "item"), True),
+    },
+    "item": {
+        "item_id": ("id", False),
+        "part_id": ("part_id", True),
+        "candidates": (("list", "part_id"), True),
+        "confidence": ("enum:confidence", True),
+        "bin": ("boolean", False),
+        "quantity": ("quantity", False),
+        "location": ("short_text", True),
+        "evidence": (("list", "evidence"), True),
+        "history": (("list", "event"), True),
+        "note": ("text", True),
+    },
+    "quantity": {
+        "count": ("count", False),
+        "method": ("enum:count_method", False),
+    },
+    "evidence": {
+        "kind": ("enum:evidence_kind", False),
+        "image_sha256": ("sha256", True),
+        "scan_record": ("scan_record", True),
+        "decoder": ("decoder", True),
+        "raw_value": ("raw", True),
+    },
+    "scan_record": {
+        "id": ("id", False),
+        "sha256": ("sha256", False),
+    },
+    "decoder": {
+        "name": ("decoder_name", False),
+        "version": ("version", False),
+    },
+    "event": {
+        "at": ("instant", False),
+        "what": ("short_text", False),
+    },
+}
+INVENTORY_V1_OPTIONAL_KEYS = frozenset()
+
+INVENTORY_V1_MEANINGS = (
+    "An item is one line: one part, or one unidentified thing, in one place. Two bags of "
+    "one part are two lines, so item_id names the line and part_id does not.",
+    "part_id null is an unidentified line: candidates lists what it might be, and it has "
+    "no confidence class because nothing has been claimed.",
+    "confidence says how the part was identified (studio plan, section 9.2): "
+    "decoded_label from a distributor's label, inferred from a module's look, a marking "
+    "or a measurement, confirmed_by_user because a person said so.",
+    "quantity.count is how many are held now, and quantity.method is how that number was "
+    "arrived at. Only counted-by-user is a count; every other method is an estimate.",
+    "bin true is a container of like parts held as one line.",
+    "An evidence entry is one observation: its kind, the SHA-256 of the image it was read "
+    "from, the scan record it belongs to (by id and SHA-256), the decoder that read it "
+    "(name and version), and the raw value exactly as the decoder gave it.",
+    "raw_value is quoted from the world, not written by the owner: it is kept as evidence "
+    "and nothing follows or runs it. A decoder that reads something other than printable "
+    "ASCII is expected to write it in a visible form of its own; nothing here can check "
+    "which form it chose.",
+    "history is what happened to the line, oldest first; at is a time in UTC.",
+)
+
+INVENTORY_V1_RULES_BEYOND_SCHEMA = (
+    "An item_id is used once in a file, and no key appears twice in one object.",
+    "A part_id, and every candidate, is a part in the registry.",
+    "A line with a part_id has a confidence class and no candidates; a line without one "
+    "has no confidence class. candidates names nothing twice.",
+    "A decoded_label line carries distributor-label evidence, and an inferred line "
+    "carries module-match, marking-ocr or lcr-measurement evidence. confirmed_by_user "
+    "needs none: the class is the person's word. A count read from a label is on a line "
+    "that carries distributor-label evidence.",
+    "An evidence entry shows what its kind rests on: a label its decoder and raw value, a "
+    "module match its image and decoder, a marking its image, decoder and raw value, a "
+    "measurement its raw value, a picture its image.",
+    "A time is a real moment, and history does not run backwards.",
+    "A raw value is 1 to 1024 printable ASCII characters.",
+    "No string holds a character on the validator's list of what a reader cannot see: a "
+    "line break, a control, format, surrogate or private-use character, a code point "
+    "Unicode has not assigned, a line or paragraph separator, or a blank filler. The list "
+    "is not all of Unicode: a combining mark with nothing under it is allowed, and so is "
+    "a space that has a width.",
+    "No string but a raw value holds a script tag, or a link in one of the forms the "
+    "validator knows: a scheme followed by ://, a start of www., or javascript:, "
+    "vbscript:, mailto:, data: with a media type, or file:/. A bare host name is not "
+    "recognised as a link.",
+    "Nothing nests more than 32 levels deep.",
+    "Whole numbers are written without a fraction, and a boolean is never a number.",
+)
+
+
+class _InventoryV1(_ManifestV1):
+    """One version 1 inventory: the structure walk, the rules across fields, the scan.
+
+    The walk is the manifest's, over the inventory tables.
+    """
+
+    objects = INVENTORY_V1_OBJECTS
+    optional_keys = INVENTORY_V1_OPTIONAL_KEYS
+    enums = INVENTORY_V1_ENUMS
+    text_limits = INVENTORY_V1_TEXT_LIMITS
+    scalars = INVENTORY_V1_SCALARS
+    patterns = INVENTORY_V1_PATTERNS
+    regexes = INVENTORY_V1_RE
+    noun = "inventory"
+    a_noun = "an inventory"
+
+    def __init__(self, path: Path, ids: set):
+        super().__init__(path, ids, set())
+
+    def unknown_field(self, where: str, key: str) -> None:
+        if key == "qty":
+            reason = ("version 1 writes a count as quantity.count, beside the method that "
+                      "arrived at it")
+        else:
+            reason = "version 1 objects are closed, so a new field needs a new schema version"
+        self.bad(where, f"unknown field {_shown(key)}; {reason}")
+
+    def scalar(self, where: str, value, kind: str) -> None:
+        if kind == "count" and type(value) is int and value > INVENTORY_MAX_COUNT:
+            self.bad(where, f"is more than {INVENTORY_MAX_COUNT}, the most one line holds")
+        elif kind != "raw":
+            super().scalar(where, value, kind)
+        elif not isinstance(value, str):
+            self.bad(where, f"is {_json_type(value)}, not a string")
+        elif not value:
+            self.bad(where, "is empty; write null when the decoder gave nothing")
+        elif len(value) > INVENTORY_V1_RAW_LIMIT:
+            self.bad(where, f"is {len(value)} characters long; the limit is "
+                     f"{INVENTORY_V1_RAW_LIMIT}")
+        elif not INVENTORY_V1_RAW_RE.fullmatch(value):
+            odd = next(c for c in value if not INVENTORY_V1_RAW_RE.fullmatch(c))
+            self.bad(where, f"holds U+{ord(odd):04X}; a raw value is printable ASCII, and a "
+                     "decoder that read anything else writes it in a visible form")
+
+    def token(self, where: str, value, name: str) -> bool:
+        fits = super().token(where, value, name)
+        if fits and name == "instant" and self.instant(value) is None:
+            self.bad(where, f"{_shown(value)} is not a moment on the calendar and the clock")
+            return False
+        return fits
+
+    def instant(self, value):
+        """The moment a field holds, or None when it holds none."""
+        if isinstance(value, str) and self.regexes["instant"].fullmatch(value):
+            try:
+                return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+            except ValueError:
+                return None
+        return None
+
+    def part(self, value) -> bool:
+        """A part id of the right shape; the structure walk has refused any other."""
+        return isinstance(value, str) and bool(self.regexes["part_id"].fullmatch(value))
+
+    def rules(self, doc: dict) -> None:
+        seen = {}
+        for index, item in enumerate(_as_list(_as_dict(doc).get("items"))):
+            if not isinstance(item, dict):
+                continue
+            at = f"items[{index}]"
+            item_id = item.get("item_id")
+            if isinstance(item_id, str):
+                if item_id in seen:
+                    self.bad(_join(at, "item_id"), f"{_shown(item_id)} is also the item_id of "
+                             f"items[{seen[item_id]}]; an id names one line")
+                else:
+                    seen[item_id] = index
+            self.identity_rules(at, item)
+            self.evidence_rules(at, item)
+            self.history_rules(at, item)
+
+    def identity_rules(self, at: str, item: dict) -> None:
+        part_id, candidates = item.get("part_id"), item.get("candidates")
+        if self.part(part_id) and part_id not in self.ids:
+            self.bad(_join(at, "part_id"), f"{_shown(part_id)} is not in the registry; add the "
+                     "part to OpenPartsCore with a citation, or keep the line unidentified")
+        for index, candidate in enumerate(_as_list(candidates)):
+            if self.part(candidate) and candidate not in self.ids:
+                self.bad(f"{_join(at, 'candidates')}[{index}]",
+                         f"{_shown(candidate)} is not in the registry")
+        for repeat in _repeats(_as_list(candidates)):
+            self.bad(_join(at, "candidates"), f"lists {_shown(repeat)} twice")
+
+        # A missing field is the structure walk's to report, once.
+        if "part_id" not in item or "confidence" not in item:
+            return
+        confidence = item["confidence"]
+        if part_id is None and confidence is not None:
+            self.bad(_join(at, "confidence"), "is set on a line with no part_id; an "
+                     "unidentified line claims nothing, so write null")
+        if part_id is not None and confidence is None:
+            self.bad(_join(at, "confidence"), "is null on a line that names a part; say how "
+                     f"the part was identified: {_listed(self.enums['confidence'])}")
+        if part_id is not None and candidates is not None:
+            self.bad(_join(at, "candidates"), "is set on a line that names its part; "
+                     "candidates belong to an unidentified line, so write null")
+
+    def evidence_rules(self, at: str, item: dict) -> None:
+        entries = [entry for entry in _as_list(item.get("evidence")) if isinstance(entry, dict)]
+        kinds = {entry.get("kind") for entry in entries if isinstance(entry.get("kind"), str)}
+        confidence = item.get("confidence")
+        wanted = INVENTORY_V1_CLASS_EVIDENCE.get(confidence) if isinstance(confidence, str) else None
+        if wanted and not kinds.intersection(wanted):
+            self.bad(_join(at, "evidence"), f"holds no {' or '.join(wanted)} entry, which is "
+                     f"what {confidence} rests on; a line a person vouches for is "
+                     "confirmed_by_user")
+        method = _as_dict(item.get("quantity")).get("method")
+        source = INVENTORY_V1_METHOD_EVIDENCE.get(method) if isinstance(method, str) else None
+        if source and not kinds.intersection(source):
+            self.bad(f"{_join(at, 'quantity')}.method", f"is {method}, and the line holds no "
+                     f"{' or '.join(source)} evidence for the count to have been read from")
+        for index, entry in enumerate(_as_list(item.get("evidence"))):
+            kind = entry.get("kind") if isinstance(entry, dict) else None
+            if not isinstance(kind, str):
+                continue
+            for field in INVENTORY_V1_EVIDENCE_NEEDS.get(kind, ()):
+                if field in entry and entry[field] is None:
+                    self.bad(f"{_join(at, 'evidence')}[{index}].{field}",
+                             f"is null, and {kind} evidence rests on it")
+
+    def history_rules(self, at: str, item: dict) -> None:
+        latest = None
+        for index, event in enumerate(_as_list(item.get("history"))):
+            moment = self.instant(_as_dict(event).get("at"))
+            if moment is None:
+                continue
+            if latest is not None and moment < latest:
+                self.bad(f"{_join(at, 'history')}[{index}].at", "is before the entry above it; "
+                         "history is written oldest first")
+            latest = moment
+
+    def scan_text(self, where: str, text: str) -> None:
+        # A raw value is a quotation, held to printable ASCII by its own check:
+        # a label may well hold a link, and nothing here follows one. A string
+        # longer than any field allows is already refused.
+        if INVENTORY_V1_RAW_WHERE_RE.fullmatch(where) or len(text) > self.text_limits["text"]:
+            return
+        unseen = inventory_unseen(text)
+        if unseen is not None:
+            self.bad(where, f"contains U+{ord(unseen):04X}, a line break or a character that "
+                     "does not show; an inventory is read by people and by the assistant, "
+                     "and what neither can see can hide or reorder what they read (T2)")
+        if LINK_RE.search(text):
+            self.bad(where, "holds a link; an inventory holds none, and what a label says "
+                     "belongs in an evidence entry's raw_value, where nothing follows it")
+        if SCRIPT_TAG_RE.search(text):
+            self.bad(where, "holds a script tag; an inventory holds no script")
+
+
+def check_inventory_v1(path: Path, doc: dict, ids: set) -> list:
+    """Check a version 1 inventory: structure, rules across fields, then the content scan."""
+    inventory = _InventoryV1(path, ids)
+    inventory.obj("", doc, "inventory")
+    inventory.rules(doc)
+    inventory.scan(doc)
+    return inventory.errors
+
+
+INVENTORY_V0_FIELDS = ("part_id", "qty", "note", "location")
+# How many of one kind of problem a refusal names before it counts the rest:
+# a hostile file must not write a message as long as itself.
+INVENTORY_PROBLEMS_SHOWN = 10
+INVENTORY_V1_ONLY_FIELDS = tuple(field for field in INVENTORY_V1_OBJECTS["item"]
+                                 if field not in INVENTORY_V0_FIELDS)
+
+
+def inventory_v0_items(doc: dict) -> tuple:
+    """A version 0 file's lines, and what is wrong when they are not a list."""
+    items = doc.get("items", [])
+    if not isinstance(items, list):
+        return [], [f"items is {_json_type(items)}, not an array"]
+    return items, []
+
+
+def inventory_v0_line_problems(item) -> list:
+    """What is wrong with one version 0 line, the registry aside.
+
+    The validator and the advisor both ask here, so a line one of them refuses
+    is a line the other refuses.
+    """
+    if not isinstance(item, dict):
+        return [f"is {_json_type(item)}, not an object"]
+    problems = []
+    part_id = item.get("part_id", "")
+    if not isinstance(part_id, str) or not ID_RE.fullmatch(part_id):
+        problems.append(f"malformed part_id {_shown(part_id)}")
+    qty = item.get("qty", 1)
+    if not _finite_number(qty) or qty < 1:
+        problems.append("qty must be >= 1")
+    elif qty > INVENTORY_MAX_COUNT:
+        problems.append(f"qty is more than {INVENTORY_MAX_COUNT}, the most one line holds")
+    newer = [field for field in INVENTORY_V1_ONLY_FIELDS if field in item]
+    if newer:
+        # Read by version 0's rules, an inferred line would be a part the
+        # owner has, and any line's count would be 1.
+        problems.append(f"holds {_listed(newer)}, which only a version 1 line has; a file of "
+                        "such lines says schema_version 1")
+    return problems
+
+
+def check_inventory_v0(path: Path, doc: dict, ids: set) -> list:
+    items, errors = inventory_v0_items(doc)
+    errors = [f"{path.name}: {problem}" for problem in errors]
+    for index, item in enumerate(items):
         where = f"items[{index}]"
-        part_id = item.get("part_id", "")
-        if not ID_RE.match(part_id):
-            errors.append(f"{path.name}: {where}: malformed part_id '{part_id}'")
-        elif part_id not in ids:
-            errors.append(
-                f"{path.name}: {where}: part_id '{part_id}' is not in the registry"
-            )
-        if item.get("qty", 1) < 1:
-            errors.append(f"{path.name}: {where}: qty must be >= 1")
+        problems = inventory_v0_line_problems(item)
+        errors.extend(f"{path.name}: {where}: {problem}" for problem in problems)
+        part_id = item.get("part_id") if isinstance(item, dict) else None
+        if isinstance(part_id, str) and ID_RE.fullmatch(part_id) and part_id not in ids:
+            errors.append(f"{path.name}: {where}: part_id {_shown(part_id)} is not in the registry")
     return errors
+
+
+def read_inventory(path: Path, ids: set) -> tuple:
+    """An inventory file and what is wrong with it: (document, problems).
+
+    The file's `schema_version` is the switch (ADR-0015): version 0 is checked
+    by its own few rules, version 1 by the tables above, and any other version
+    is refused by name rather than read by the nearest rules.
+
+    The document comes back so that a reader checks and reads the same parse.
+    It is None when there is nothing a reader may use: the file cannot be
+    opened, it is not a JSON object, or an object in it holds a key twice, so that a person reading it
+    and the parser would take different values. A file like that is reported
+    for its doubled keys alone.
+    """
+    try:
+        doc, duplicates, _ = _read_json(path)
+    except UnicodeDecodeError:
+        return None, [f"{path.name}: is not UTF-8 text"]
+    except json.JSONDecodeError as exc:
+        return None, [f"{path.name}: invalid JSON: {exc}"]
+    except RecursionError:
+        return None, [f"{path.name}: nests too deeply to read"]
+    except ValueError as exc:
+        return None, [f"{path.name}: cannot be read as JSON: {exc}"]
+    except OSError as exc:
+        return None, [f"{path.name}: cannot be opened ({type(exc).__name__})"]
+    if not isinstance(doc, dict):
+        return None, [f"{path.name}: the top level is {_json_type(doc)}, not an object"]
+
+    errors = [f"{path.name}: the key {_shown(key)} appears twice in one object; a reader sees "
+              "the first value and the parser keeps the last, so the file says two things"
+              for key in duplicates[:INVENTORY_PROBLEMS_SHOWN]]
+    if len(duplicates) > INVENTORY_PROBLEMS_SHOWN:
+        errors.append(f"{path.name}: {len(duplicates) - INVENTORY_PROBLEMS_SHOWN} more keys, "
+                      "each of which appears twice in one object")
+    if errors:
+        return None, errors
+    if "schema_version" not in doc:
+        return doc, errors + [f"{path.name}: has no schema_version, so nothing says which "
+                              f"rules apply; this validator knows versions {INVENTORY_VERSIONS}"]
+    version = doc["schema_version"]
+    if type(version) is not int:
+        errors.append(f"{path.name}: schema_version {_shown(version)} is "
+                      f"{_json_type(version)}, not an integer; this validator knows versions "
+                      f"{INVENTORY_VERSIONS}")
+    elif version == 1:
+        errors.extend(check_inventory_v1(path, doc, ids))
+    elif version == 0:
+        errors.extend(check_inventory_v0(path, doc, ids))
+    else:
+        errors.append(f"{path.name}: schema_version {_shown(version)} is not a version this "
+                      f"validator knows (it knows {INVENTORY_VERSIONS}); refusing rather than "
+                      "guessing which rules apply")
+    return doc, errors
+
+
+def check_inventory(path: Path, ids: set) -> list:
+    """Check an inventory file by the rules of the version it names."""
+    return read_inventory(path, ids)[1]
+
+
+def inventory_schema_v1_document() -> dict:
+    """The JSON Schema for a version 1 inventory, generated from the tables above."""
+    defs, put = _schema_defs(INVENTORY_V1_OBJECTS, INVENTORY_V1_OPTIONAL_KEYS,
+                             INVENTORY_V1_PATTERNS, {}, INVENTORY_V1_ENUMS,
+                             INVENTORY_V1_TEXT_LIMITS)
+    put("count", {"type": "integer", "minimum": 1, "maximum": INVENTORY_MAX_COUNT})
+    put("boolean", {"type": "boolean"})
+    put("version_one", {"const": 1})
+    put("raw", {"type": "string", "minLength": 1, "maxLength": INVENTORY_V1_RAW_LIMIT,
+                "pattern": f"^{INVENTORY_V1_RAW_PATTERN}$"})
+    return {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "openbuildcore/inventory.v1.schema.json",
+        "title": "OpenBuildCore inventory, schema version 1",
+        "$comment": ("Generated from the tables in scripts/validate.py by "
+                     "`python scripts/validate.py --write-inventory-v1-schema`. Edit the "
+                     "tables, not this file (ADR-0015)."),
+        "description": ("An inventory file, version 1 (ADR-0015): what is held, and for each "
+                        "line how it was identified, on what evidence, and how it was "
+                        "counted. A version 0 file is described by inventory.schema.json. "
+                        "What the fields mean: " + " ".join(INVENTORY_V1_MEANINGS) + " This "
+                        "schema is the shape. scripts/validate.py enforces it, and these "
+                        "rules beyond it: " + " ".join(INVENTORY_V1_RULES_BEYOND_SCHEMA)),
+        "$ref": "#/$defs/inventory",
+        "$defs": defs,
+    }
+
+
+def inventory_schema_v1_text() -> str:
+    """The version 1 inventory schema file's exact text."""
+    return json.dumps(inventory_schema_v1_document(), indent=2, ensure_ascii=False) + "\n"
 
 
 # -- machine records -----------------------------------------------------------
@@ -1923,7 +2425,16 @@ def main() -> int:
     parser.add_argument("--write-machine-v1-schema", action="store_true",
                         help="write schema/machine.v1.schema.json from the machine record's "
                              "version 1 tables and exit")
+    parser.add_argument("--write-inventory-v1-schema", action="store_true",
+                        help="write schema/inventory.v1.schema.json from the inventory's "
+                             "version 1 tables and exit")
     args = parser.parse_args()
+
+    if args.write_inventory_v1_schema:
+        target = ROOT / "schema" / "inventory.v1.schema.json"
+        target.write_text(inventory_schema_v1_text(), encoding="utf-8", newline="\n")
+        print(f"wrote {target.relative_to(ROOT).as_posix()}")
+        return 0
 
     if args.write_machine_v1_schema:
         target = ROOT / "schema" / "machine.v1.schema.json"

@@ -1,0 +1,115 @@
+{
+  "schema_version": 1,
+  "owner": "example",
+  "note": "The six lines of inventory.json as version 1 lines (ADR-0015), and one thing nobody has named. Version 0 has no field for how a count was arrived at or for a bin, so both are added here: four lines are given as counted, and the two lines of 100 as bins whose count is an estimate, each with a note saying so. Every line is an example and describes nobody's shelf. No line carries evidence, because nothing here was scanned.",
+  "items": [
+    {
+      "item_id": "esp32-s3-boards",
+      "part_id": "boards/esp32-s3",
+      "candidates": null,
+      "confidence": "confirmed_by_user",
+      "bin": false,
+      "quantity": {
+        "count": 2,
+        "method": "counted-by-user"
+      },
+      "location": null,
+      "evidence": null,
+      "history": null,
+      "note": "one on a breakout, one bare module"
+    },
+    {
+      "item_id": "raspberry-pi-4",
+      "part_id": "boards/raspberry-pi-4",
+      "candidates": null,
+      "confidence": "confirmed_by_user",
+      "bin": false,
+      "quantity": {
+        "count": 1,
+        "method": "counted-by-user"
+      },
+      "location": null,
+      "evidence": null,
+      "history": null,
+      "note": null
+    },
+    {
+      "item_id": "bme280-breakout",
+      "part_id": "electronic/bme280",
+      "candidates": null,
+      "confidence": "confirmed_by_user",
+      "bin": false,
+      "quantity": {
+        "count": 1,
+        "method": "counted-by-user"
+      },
+      "location": null,
+      "evidence": null,
+      "history": null,
+      "note": null
+    },
+    {
+      "item_id": "ssd1306-display",
+      "part_id": "electronic/ssd1306",
+      "candidates": null,
+      "confidence": "confirmed_by_user",
+      "bin": false,
+      "quantity": {
+        "count": 1,
+        "method": "counted-by-user"
+      },
+      "location": null,
+      "evidence": null,
+      "history": null,
+      "note": "128x64 OLED"
+    },
+    {
+      "item_id": "r-0603-bin",
+      "part_id": "electronic/r-0603",
+      "candidates": null,
+      "confidence": "confirmed_by_user",
+      "bin": true,
+      "quantity": {
+        "count": 100,
+        "method": "weighed"
+      },
+      "location": null,
+      "evidence": null,
+      "history": null,
+      "note": "A bin of loose resistors: the count is an estimate."
+    },
+    {
+      "item_id": "c-0603-bin",
+      "part_id": "electronic/c-0603",
+      "candidates": null,
+      "confidence": "confirmed_by_user",
+      "bin": true,
+      "quantity": {
+        "count": 100,
+        "method": "weighed"
+      },
+      "location": null,
+      "evidence": null,
+      "history": null,
+      "note": "A bin of loose capacitors: the count is an estimate."
+    },
+    {
+      "item_id": "unmarked-breakout",
+      "part_id": null,
+      "candidates": [
+        "electronic/bme280",
+        "electronic/bmp388"
+      ],
+      "confidence": null,
+      "bin": false,
+      "quantity": {
+        "count": 1,
+        "method": "counted-by-user"
+      },
+      "location": null,
+      "evidence": null,
+      "history": null,
+      "note": "A small breakout with no marking. It is not owned as either candidate."
+    }
+  ]
+}
