@@ -12,7 +12,10 @@ and obc_mcp ask where the machines file and the inventory are, and its answer
 says how the file was found and whether it is the example data shipped here.
 
 A store holds `store.json` (the marker that says the folder is one),
-`inventory.json`, and `machines.json` once a machine is declared. An export is
+`inventory.json`, and `machines.json` once a machine is declared. Once a
+proposal has been applied it also holds `applied/`, one numbered folder per
+apply, which `apply_proposal.py` writes and reads, and while an apply or an
+undo runs, `inventory.json.new` (ADR-0017). An export is
 one zip of every file under the folder with `export-list.json`, which names
 each file with its size and SHA-256. A restore writes nothing until the whole
 archive has been checked against that list.

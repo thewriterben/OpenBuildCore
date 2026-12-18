@@ -252,17 +252,66 @@ Held, before and after:
   electronic/bme280            owned 1 -> 2
   electronic/r-0603            owned 100 -> 82
 
-This is a preview. Nothing was written, and nothing here applies a proposal.
+This is a preview. Nothing was written. To apply it to the inventory in the store, confirm it by this proposal file's SHA-256:
+  python scripts/apply_proposal.py apply <proposal file> --confirm f35f6090ce58ae269ca8b0802e2a302ead69a2690277108f159640daa5284613
 ```
 
-That is an inventory proposal (ADR-0016): a file of changes to one version 1 inventory, each an `add`, a `change` or a `remove` of one line with a reason, and each added or changed line written whole with the evidence it rests on. The preview shows what the proposal would do and writes nothing. Nothing in this repository applies a proposal yet. `--json` gives the preview as data, with the whole line before and after each change and what would be held after.
+That is an inventory proposal (ADR-0016): a file of changes to one version 1 inventory, each an `add`, a `change` or a `remove` of one line with a reason, and each added or changed line written whole with the evidence it rests on. The preview shows what the proposal would do and writes nothing; its last line is the command that applies it, which the next section covers. `--json` gives the preview as data, with the whole line before and after each change and what would be held after.
 
 A proposal names the inventory file it was made against by the SHA-256 of the file's bytes. If the file has changed in any way since and still passes the validator, the preview refuses the proposal as out of date, and the proposal is made again. A preview is also refused when the inventory is not a valid version 1 file, when the proposal does not pass the validator, when a line the proposal carries would be refused in an inventory, when an add names a line that is there or a change or a remove names one that is not, when a change changes nothing, and when a change drops or alters the history a line already has. The text of a raw value (what a label or a decoder said) is never shown; its length and hash are.
+
+### Applying a proposal, and undoing it
+
+An apply replaces one file: the inventory in the store `OBC_STORE` names, which must already be a version 1 inventory. It never writes the example, a file named by `OBC_INVENTORY`, or a version 0 inventory, and nothing turns a version 0 file into a version 1 one. A new store starts at version 0, so a version 1 inventory is put in it by hand. To try it on the example:
+
+```
+python scripts/store.py init <folder>
+cp example/inventory.v1.json <folder>/inventory.json
+# set OBC_STORE to the folder's full path
+python scripts/proposal.py example/inventory-proposal.v1.json --inventory <folder>/inventory.json
+python scripts/apply_proposal.py apply example/inventory-proposal.v1.json --confirm f35f6090ce58ae269ca8b0802e2a302ead69a2690277108f159640daa5284613
+```
+
+```
+Applied proposal example-proposal to inventory.json in the store: 1 added, 1 changed, 1 removed.
+7 line(s) before, 7 now.
+
+Held, before and after:
+  boards/raspberry-pi-4        owned 1 -> 0
+  electronic/bme280            owned 1 -> 2
+  electronic/r-0603            owned 100 -> 82
+
+The inventory before: sha256 87e26f0adf7add2b559458c0e4c615f71b53b4b4bc681d2b0209569af1d0c19e
+The inventory now:    sha256 edffc77502db129e842c710fc9ee5355ed45135b2bba9a1d0e1db8cb33dc03ea
+Kept in applied/1: the proposal as it was confirmed, the inventory as it was, and the record.
+To see what an undo would put back: python scripts/apply_proposal.py undo
+```
+
+The confirmation is the SHA-256 of the proposal file, which the preview prints, so what is applied is the very file that was previewed (ADR-0017). A proposal is applied whole: to leave a change out, make the proposal again and preview it again, and the new file has a new hash. Before anything is written the preview's check is made again, and the apply is refused when the confirmation is not the file's hash, when the proposal no longer fits the inventory, or when the inventory or the proposal file changes while it runs. The new inventory is written beside the old one as `inventory.json.new`, read back, and moved over it, so the file is at every moment the old inventory or the new one. It is written as JSON indented by two spaces. Each apply keeps, in a new numbered folder under `applied/`, the proposal as it was confirmed, the inventory as it was (its bytes, unchanged), and last `record.json`, which names both by their hashes.
+
+`python scripts/apply_proposal.py undo` shows what an undo would put back, and writes nothing:
+
+```
+Undo of applied/1: proposal example-proposal (sha256 f35f6090ce58ae269ca8b0802e2a302ead69a2690277108f159640daa5284613), applied 2026-12-18T22:36:58Z.
+It puts back inventory.json as it was before that apply: 7 line(s) now, 7 after.
+
+Held, before and after:
+  boards/raspberry-pi-4        owned 0 -> 1
+  electronic/bme280            owned 2 -> 1
+  electronic/r-0603            owned 82 -> 100
+
+This shows an undo. Nothing was written. To make it, confirm it by the SHA-256 of the inventory as it is now:
+  python scripts/apply_proposal.py undo --confirm edffc77502db129e842c710fc9ee5355ed45135b2bba9a1d0e1db8cb33dc03ea
+```
+
+With `--confirm`, the undo writes the kept copy back by the same route, byte for byte, and marks the folder with `undone.json`. It takes the latest apply not yet undone, so undoes go back one apply at a time, newest first. It is refused when the inventory has changed since that apply, because putting the old one back would throw that change away.
+
+A refused apply or undo exits 1 and leaves the inventory as it was; what it made on the way is removed again, and anything that cannot be removed is named first. Exit 2 means the settings name no store to write in, or that the inventory was replaced and the record, or the undo's mark, could not be written; the message says what the inventory now is and what to write or move. The latest folder in `applied/` without its record, anything in `applied/` that is not a numbered folder an apply made, and an `inventory.json.new` left by a run that stopped each stop every apply and every confirmed undo until a person has looked. There is no MCP tool for this: a person runs an apply at the command line.
 
 ## How it works
 
 - **Inventory** (`example/inventory.json`) is a list of `part_id` + `qty`. Every id must exist in [OpenPartsCore](https://github.com/thewriterben/OpenPartsCore) — inventory that can't be resolved is refused rather than half-understood.
-  - **Version 1** (`example/inventory.v1.json`, `schema/inventory.v1.schema.json`, ADR-0015) is read beside version 0. Each line has its own `item_id` and says how its part was identified: `decoded_label`, `inferred` or `confirmed_by_user`. A line may instead name no part and list what it might be. `quantity` is a count beside the method that arrived at it, so an estimate says it is one. A line can carry evidence (what was scanned, by which decoder, and what it read) and a history. `advisor.py inventory` shows what you own, what you probably have (`inferred` lines, never counted as owned) and what is unidentified; with `--json` it prints what you own and says on stderr how many other lines there are. Nothing writes a version 1 file yet, and a new store still starts at version 0. A change to a version 1 inventory is written as a proposal (`example/inventory-proposal.v1.json`, `schema/inventory-proposal.v1.schema.json`, ADR-0016) and previewed with `scripts/proposal.py`; nothing applies one yet.
+  - **Version 1** (`example/inventory.v1.json`, `schema/inventory.v1.schema.json`, ADR-0015) is read beside version 0. Each line has its own `item_id` and says how its part was identified: `decoded_label`, `inferred` or `confirmed_by_user`. A line may instead name no part and list what it might be. `quantity` is a count beside the method that arrived at it, so an estimate says it is one. A line can carry evidence (what was scanned, by which decoder, and what it read) and a history. `advisor.py inventory` shows what you own, what you probably have (`inferred` lines, never counted as owned) and what is unidentified; with `--json` it prints what you own and says on stderr how many other lines there are. A new store still starts at version 0, and nothing turns a version 0 file into a version 1 one. A change to a version 1 inventory is written as a proposal (`example/inventory-proposal.v1.json`, `schema/inventory-proposal.v1.schema.json`, ADR-0016), previewed with `scripts/proposal.py`, and applied to the version 1 inventory in a store with `scripts/apply_proposal.py` (ADR-0017), the one thing that changes an inventory in a store.
 - **Projects** (`data/projects/*.json`) declare requirements as exactly one of three kinds: a specific `part_id`, a `capability` any part may provide, or a `make` — a part you fabricate rather than buy, carrying a size and a material. The third fails differently from the other two, so it is reported separately and never enters the shopping list (ADR-0006).
 - **Version 1 projects** (ADR-0008) are read the same way, with three additions (ADR-0009). A part may be met by an alternate the bill of materials allows. An optional line is reported but never holds a build up. The filament the printed parts need is listed by material class and matched to spools by their OpenPartsCore identity. How much filament a print takes is not estimated yet, so a spool in stock only means the class is held.
 - **Matching** allocates owned stock to requirements **exclusively**: one unit satisfies at most one requirement. A single ESP32 cannot be both nodes of a two-node mesh.

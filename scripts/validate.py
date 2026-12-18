@@ -2145,22 +2145,31 @@ def read_proposal(path: Path, ids: set) -> tuple:
     the rules, there is one version, and any other value is refused by name.
     The document is None when there is nothing a reader may use.
     """
-    doc, errors, _ = _read_object(path)
+    return read_proposal_hashed(path, ids)[:2]
+
+
+def read_proposal_hashed(path: Path, ids: set) -> tuple:
+    """`read_proposal`, and the SHA-256 of the file's bytes: (document, problems, hash).
+
+    The hash is of the bytes that were checked, so a person who confirms a
+    proposal by its hash confirms the file that was read (ADR-0017).
+    """
+    doc, errors, digest = _read_object(path)
     if doc is None:
-        return None, errors
+        return None, errors, digest
     if "schema_version" not in doc:
         return doc, [f"{path.name}: has no schema_version, so nothing says which rules apply; "
-                     f"this validator knows version {PROPOSAL_VERSIONS} of a proposal"]
+                     f"this validator knows version {PROPOSAL_VERSIONS} of a proposal"], digest
     version = doc["schema_version"]
     if type(version) is not int:
         return doc, [f"{path.name}: schema_version {_shown(version)} is {_json_type(version)}, "
                      f"not an integer; this validator knows version {PROPOSAL_VERSIONS} of a "
-                     "proposal"]
+                     "proposal"], digest
     if version != 1:
         return doc, [f"{path.name}: schema_version {_shown(version)} is not a version of a "
                      f"proposal this validator knows (it knows {PROPOSAL_VERSIONS}); refusing "
-                     "rather than guessing which rules apply"]
-    return doc, check_proposal_v1(path, doc, ids)
+                     "rather than guessing which rules apply"], digest
+    return doc, check_proposal_v1(path, doc, ids), digest
 
 
 def check_proposal(path: Path, ids: set) -> list:
