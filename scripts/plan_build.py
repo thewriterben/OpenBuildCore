@@ -503,7 +503,11 @@ def main() -> int:
         print(notice, file=sys.stderr)
 
     registry = advisor.load_registry(args.parts)
-    owned = advisor.load_inventory(inventory_source.path, registry)
+    try:
+        owned = advisor.load_inventory(inventory_source.path, registry)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     machines = (machines_lib.load_machines(machines_source.path)
                 if machines_source.path.exists() else None)
     try:

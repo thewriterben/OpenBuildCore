@@ -104,19 +104,40 @@ def inventory() -> dict:
 
     `data_source` says which file `items` was read from. When its
     `example_data` is true the items are the shipped example, not the user's.
+
+    `items` is what the file stands behind, and it is what the other tools
+    match against. A version 1 inventory file says more, and it comes back
+    apart: `probably_have` are parts identified by inference only, which are
+    not owned until a person confirms them, and `unidentified` are things held
+    that nobody has named, with what each might be. In an item, `qty_estimated`
+    is how many of `qty` are an estimate and not a count; it is null for a
+    version 0 file, which does not say. Text read off a label is never returned.
     """
-    registry, owned, _ = _load()
+    inventory_path = _source("inventory").path
+    parts_dir = Path(os.getenv("OPC_DIR", str(advisor.DEFAULT_PARTS)))
+    registry = advisor.load_registry(parts_dir)
+    held = advisor.read_inventory(inventory_path, registry)
+    estimated = held["estimated"]
+
+    def described(part_id: str, qty: int) -> dict:
+        return {
+            "part_id": part_id,
+            "qty": qty,
+            "name": registry[part_id]["name"],
+            "capabilities": sorted(advisor.capabilities_of(registry[part_id])),
+        }
+
     return {
         "data_source": _data_source("inventory"),
+        "schema_version": held["schema_version"],
         "items": [
-            {
-                "part_id": part_id,
-                "qty": qty,
-                "name": registry[part_id]["name"],
-                "capabilities": sorted(advisor.capabilities_of(registry[part_id])),
-            }
-            for part_id, qty in sorted(owned.items())
+            {**described(part_id, qty),
+             "qty_estimated": None if estimated is None else estimated[part_id]}
+            for part_id, qty in sorted(held["owned"].items())
         ],
+        "probably_have": [described(part_id, qty)
+                          for part_id, qty in sorted(held["probably_have"].items())],
+        "unidentified": held["unidentified"],
     }
 
 

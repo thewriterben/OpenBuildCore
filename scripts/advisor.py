@@ -43,6 +43,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import machines as machines_lib  # noqa: E402
 import sourcing as sourcing_lib  # noqa: E402
 import store  # noqa: E402
+import validate  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_PARTS = ROOT.parent / "OpenPartsCore"
@@ -66,20 +67,100 @@ def capabilities_of(entry: dict) -> set[str]:
     return set((entry.get("attributes") or {}).get("capabilities") or [])
 
 
+def read_inventory(path: Path, registry: dict) -> dict:
+    """What an inventory file says is held, and how sure the file is of it.
+
+    * `owned`: part id to quantity, the lines the file stands behind. In
+      version 1 those are the `decoded_label` and `confirmed_by_user` lines.
+    * `probably_have`: part id to quantity for version 1's `inferred` lines. They
+      are shown apart and are not owned (the studio plan, section 9.2).
+    * `estimated`: for each owned part, how many of `owned` rest on an estimate
+      and not a count. None for a version 0 file, which does not say.
+    * `unidentified`: version 1's lines with no part id, each as its `item_id`,
+      `count`, `candidates` (an empty list when it has none) and `location`.
+
+    A file without a `schema_version` is read as version 0, as it always was.
+    Any other version is refused rather than read by the nearest rules. A
+    version 1 file is read only when the validator accepts all of it (ADR-0015):
+    half of an invalid file is not an inventory. A version 0 file is read only
+    when the validator accepts the shape of every line, by the same check.
+
+    A refusal is a ValueError, with one exception kept from before version 1:
+    a version 0 line naming a part outside the registry ends with SystemExit.
+    """
+    doc, problems = validate.read_inventory(path, set(registry))
+    if doc is None:
+        raise ValueError("the inventory cannot be read: " + "; ".join(problems))
+    version = doc.get("schema_version", 0)
+    # bool is an int in Python, and true is not a version.
+    if type(version) is not int or version not in (0, 1):
+        raise ValueError(f"the inventory {path.name} has schema_version "
+                         f"{validate._shown(version)}; the advisor reads versions 0 and 1")
+    if version == 0:
+        return {"schema_version": 0, "owned": _owned_v0(doc, registry), "probably_have": {},
+                "estimated": None, "unidentified": []}
+    if problems:
+        raise _refusal(1, problems)
+
+    owned: dict[str, int] = {}
+    probably: dict[str, int] = {}
+    estimated: dict[str, int] = {}
+    unidentified = []
+    for item in doc["items"] or []:
+        count = item["quantity"]["count"]
+        part_id = item["part_id"]
+        if part_id is None:
+            unidentified.append({
+                "item_id": item["item_id"], "count": count,
+                "candidates": item["candidates"] or [], "location": item["location"],
+            })
+        elif item["confidence"] == "inferred":
+            probably[part_id] = probably.get(part_id, 0) + count
+        else:
+            owned[part_id] = owned.get(part_id, 0) + count
+            if validate.inventory_count_is_estimate(item["quantity"]):
+                estimated[part_id] = estimated.get(part_id, 0) + count
+    return {"schema_version": 1, "owned": owned, "probably_have": probably,
+            "estimated": {part_id: estimated.get(part_id, 0) for part_id in owned},
+            "unidentified": unidentified}
+
+
 def load_inventory(path: Path, registry: dict) -> dict:
-    doc = json.loads(path.read_text(encoding="utf-8"))
+    """Part id to quantity owned: `read_inventory`'s `owned`, for the matcher."""
+    return read_inventory(path, registry)["owned"]
+
+
+def _refusal(version: int, problems: list) -> ValueError:
+    limit = validate.INVENTORY_PROBLEMS_SHOWN
+    shown = "\n  ".join(problems[:limit])
+    more = f"\n  and {len(problems) - limit} more" if len(problems) > limit else ""
+    return ValueError(f"the inventory is not a valid version {version} file, so none of it is "
+                      f"read ({len(problems)} problem(s)):\n  {shown}{more}")
+
+
+def _owned_v0(doc: dict, registry: dict) -> dict:
+    items, problems = validate.inventory_v0_items(doc)
+    for index, item in enumerate(items):
+        problems.extend(f"items[{index}]: {problem}"
+                        for problem in validate.inventory_v0_line_problems(item))
+    if problems:
+        raise _refusal(0, problems)
     owned: dict[str, int] = {}
     unknown = []
-    for item in doc.get("items", []):
+    for item in items:
         part_id = item["part_id"]
         if part_id not in registry:
             unknown.append(part_id)
             continue
         owned[part_id] = owned.get(part_id, 0) + int(item.get("qty", 1))
     if unknown:
+        limit = validate.INVENTORY_PROBLEMS_SHOWN
+        names = sorted(set(unknown))
+        shown = [name if len(name) <= 80 else name[:77] + "..." for name in names[:limit]]
+        more = f", and {len(names) - limit} more" if len(names) > limit else ""
         raise SystemExit(
             "Inventory references parts that are not in the registry: "
-            + ", ".join(sorted(unknown))
+            + ", ".join(shown) + more
             + "\nAdd them to OpenPartsCore (with a citation) before claiming to own them."
         )
     return owned
@@ -650,15 +731,16 @@ def main() -> int:
         print(notice, file=sys.stderr)
 
     registry = load_registry(args.parts)
-    owned = load_inventory(inventory_source.path, registry)
     try:
+        held = read_inventory(inventory_source.path, registry)
         projects = load_projects(ROOT / "data" / "projects")
     except ValueError as exc:
         # The command line stops with the message, as the other loaders do.
-        # load_projects raises ValueError rather than SystemExit because obc_mcp
-        # calls it too, and the MCP library turns an Exception into a tool error
-        # but lets SystemExit end the server.
+        # read_inventory and load_projects raise ValueError rather than
+        # SystemExit because obc_mcp calls them too, and the MCP library turns
+        # an Exception into a tool error but lets SystemExit end the server.
         raise SystemExit(str(exc)) from None
+    owned = held["owned"]
     machines = (machines_lib.load_machines(machines_source.path)
                 if machines_source.path.exists() else None)
 
@@ -668,13 +750,30 @@ def main() -> int:
              "capabilities": sorted(capabilities_of(registry[pid]))}
             for pid, qty in sorted(owned.items())
         ]
+        apart = len(held["probably_have"]) + len(held["unidentified"])
         if args.json:
             print(json.dumps(payload, indent=2))
+            if apart:
+                # On stderr, so the list a caller parses keeps its shape.
+                print(f"{apart} inferred or unidentified line(s) are not owned and are not in "
+                      "this list; run without --json to see them", file=sys.stderr)
         else:
             for item in payload:
                 caps = ", ".join(item["capabilities"]) or "-"
                 print(f"  {item['qty']:>3}x {item['part_id']:<28} {item['name']}")
                 print(f"       capabilities: {caps}")
+                rough = (held["estimated"] or {}).get(item["part_id"])
+                if rough:
+                    print(f"       {rough} of these are an estimate, not a count")
+            if held["probably_have"]:
+                print("\nProbably have (inferred, not counted as owned):")
+                for pid, qty in sorted(held["probably_have"].items()):
+                    print(f"  {qty:>3}x {pid:<28} {registry[pid]['name']}")
+            if held["unidentified"]:
+                print("\nUnidentified:")
+                for line in held["unidentified"]:
+                    might = ", ".join(line["candidates"]) or "no candidates"
+                    print(f"  {line['count']:>3}x {line['item_id']:<28} might be: {might}")
         return 0
 
     if args.command == "gaps":
