@@ -218,10 +218,51 @@ With `OBC_STORE` set, `advisor.py`, `machines.py`, `validate.py` and the MCP ser
 
 `export` writes every file in the store to one zip with `export-list.json`, a list of each file's size and SHA-256. `restore` rebuilds the store in a new or empty folder and refuses, before writing anything: an entry whose path would leave the folder (an absolute path, `..`, a drive letter), a file the list does not name, and a file that does not match its hash. The list shows damage; it is not a signature.
 
+### A change to the inventory, before anyone confirms it
+
+```
+python scripts/proposal.py example/inventory-proposal.v1.json --inventory example/inventory.v1.json
+```
+
+```
+Proposal example-proposal, made 2026-12-18T00:00:00Z by example
+Over inventory.v1.json (sha256 87e26f0adf7a): 7 line(s) now, 7 after
+1 to add, 1 to change, 1 to remove
+Note: An example. It is made against example/inventory.v1.json, and `python scripts/proposal.py example/inventory-proposal.v1.json --inventory example/inventory.v1.json` shows what it would do.
+
+add bme280-spare
+  why: A second BME280 breakout, found in the parts drawer and counted.
+  electronic/bme280, 1 (counted-by-user), confirmed_by_user
+
+change r-0603-bin
+  why: The bin was counted by hand; the weighed figure was an estimate.
+  quantity: {"count": 100, "method": "weighed"}
+            becomes {"count": 82, "method": "counted-by-user"}
+  history: null
+           becomes [{"at": "2026-12-18T00:00:00Z", "what": "Counted by hand: 82."}]
+  note: "A bin of loose resistors: the count is an estimate."
+        becomes "A bin of loose resistors, counted by hand."
+
+remove raspberry-pi-4
+  why: The board was given away.
+  boards/raspberry-pi-4, 1 (counted-by-user), confirmed_by_user
+
+Held, before and after:
+  boards/raspberry-pi-4        owned 1 -> 0
+  electronic/bme280            owned 1 -> 2
+  electronic/r-0603            owned 100 -> 82
+
+This is a preview. Nothing was written, and nothing here applies a proposal.
+```
+
+That is an inventory proposal (ADR-0016): a file of changes to one version 1 inventory, each an `add`, a `change` or a `remove` of one line with a reason, and each added or changed line written whole with the evidence it rests on. The preview shows what the proposal would do and writes nothing. Nothing in this repository applies a proposal yet. `--json` gives the preview as data, with the whole line before and after each change and what would be held after.
+
+A proposal names the inventory file it was made against by the SHA-256 of the file's bytes. If the file has changed in any way since and still passes the validator, the preview refuses the proposal as out of date, and the proposal is made again. A preview is also refused when the inventory is not a valid version 1 file, when the proposal does not pass the validator, when a line the proposal carries would be refused in an inventory, when an add names a line that is there or a change or a remove names one that is not, when a change changes nothing, and when a change drops or alters the history a line already has. The text of a raw value (what a label or a decoder said) is never shown; its length and hash are.
+
 ## How it works
 
 - **Inventory** (`example/inventory.json`) is a list of `part_id` + `qty`. Every id must exist in [OpenPartsCore](https://github.com/thewriterben/OpenPartsCore) — inventory that can't be resolved is refused rather than half-understood.
-  - **Version 1** (`example/inventory.v1.json`, `schema/inventory.v1.schema.json`, ADR-0015) is read beside version 0. Each line has its own `item_id` and says how its part was identified: `decoded_label`, `inferred` or `confirmed_by_user`. A line may instead name no part and list what it might be. `quantity` is a count beside the method that arrived at it, so an estimate says it is one. A line can carry evidence (what was scanned, by which decoder, and what it read) and a history. `advisor.py inventory` shows what you own, what you probably have (`inferred` lines, never counted as owned) and what is unidentified; with `--json` it prints what you own and says on stderr how many other lines there are. Nothing writes a version 1 file yet, and a new store still starts at version 0.
+  - **Version 1** (`example/inventory.v1.json`, `schema/inventory.v1.schema.json`, ADR-0015) is read beside version 0. Each line has its own `item_id` and says how its part was identified: `decoded_label`, `inferred` or `confirmed_by_user`. A line may instead name no part and list what it might be. `quantity` is a count beside the method that arrived at it, so an estimate says it is one. A line can carry evidence (what was scanned, by which decoder, and what it read) and a history. `advisor.py inventory` shows what you own, what you probably have (`inferred` lines, never counted as owned) and what is unidentified; with `--json` it prints what you own and says on stderr how many other lines there are. Nothing writes a version 1 file yet, and a new store still starts at version 0. A change to a version 1 inventory is written as a proposal (`example/inventory-proposal.v1.json`, `schema/inventory-proposal.v1.schema.json`, ADR-0016) and previewed with `scripts/proposal.py`; nothing applies one yet.
 - **Projects** (`data/projects/*.json`) declare requirements as exactly one of three kinds: a specific `part_id`, a `capability` any part may provide, or a `make` — a part you fabricate rather than buy, carrying a size and a material. The third fails differently from the other two, so it is reported separately and never enters the shopping list (ADR-0006).
 - **Version 1 projects** (ADR-0008) are read the same way, with three additions (ADR-0009). A part may be met by an alternate the bill of materials allows. An optional line is reported but never holds a build up. The filament the printed parts need is listed by material class and matched to spools by their OpenPartsCore identity. How much filament a print takes is not estimated yet, so a spool in stock only means the class is held.
 - **Matching** allocates owned stock to requirements **exclusively**: one unit satisfies at most one requirement. A single ESP32 cannot be both nodes of a two-node mesh.
