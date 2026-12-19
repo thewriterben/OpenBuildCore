@@ -221,6 +221,8 @@ previews the catalogue project swapped the same way, with nothing written (ADR-0
 
 Every preview ends with the wiring: each wire's net and both ends, and how many ends were checked against a pin list in the part's record and how many were not, naming each part without one (ADR-0028). A swapped preview's wiring is the swapped manifest's, and under the title it lists where each of the line's wired pins went (`SDI -> SDA`).
 
+A swapped preview also names the steps to re-read: those whose parts name the swapped ref, whose text was written for the part the project shipped with and is not rewritten (ADR-0029). Swapping U2 of `env-monitor-modules` names steps 1, 3 and 4.
+
 ### Your own records, in one folder
 
 Everything above read `example/`, and said so on stderr: `note: reading example data, not a user's store`. Your own machines and inventory live in a **store**: one folder, named by the environment variable `OBC_STORE` (ADR-0013).
