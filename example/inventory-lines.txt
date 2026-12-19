@@ -1,0 +1,9 @@
+# Typed lines for scripts/make_proposal.py, against example/inventory.v1.json:
+# what changed on the bench, one change to a line. Fields are split at |.
+#
+#   add    | <part id> | <count> | <empty, or bin> | <location> | <note>
+#   count  | <item_id> | <count> | <reason>
+#   remove | <item_id> | <reason>
+add    | electronic/sht31 | 2 | | drawer 3 | two breakouts, still sealed
+count  | r-0603-bin | 82
+remove | raspberry-pi-4 | lent out
