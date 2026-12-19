@@ -97,6 +97,121 @@ def load_pins(parts_dir: Path) -> dict:
     return pins
 
 
+def pin_functions_of(entry: dict) -> dict | None:
+    """Each pin a part record lists, with its functions, in the record's order;
+    None when it lists none, as pins_of."""
+    pins = (entry.get("module") or {}).get("pins")
+    if not pins:
+        return None
+    return {pin["name"]: frozenset(pin.get("functions") or ()) for pin in pins}
+
+
+def load_pin_functions(parts_dir: Path) -> dict:
+    """Each known part id whose record lists its pins, with each pin's functions."""
+    data_dir = parts_dir / "data"
+    if not data_dir.exists():
+        raise SystemExit(f"OpenPartsCore data not found at {data_dir}; pass --parts")
+    functions = {}
+    for path in sorted(data_dir.rglob("*.json")):
+        entry = json.loads(path.read_text(encoding="utf-8"))
+        pins = pin_functions_of(entry)
+        if pins is not None:
+            functions[entry["id"]] = pins
+    return functions
+
+
+# What a row of alternate_pin_map says about one wired pin on one alternate.
+ALTERNATE_OUTCOMES = ("mapped", "none", "several", "clash", "not compared")
+
+
+def alternate_pin_map(project: dict, functions: dict) -> list:
+    """Where each wired pin of a bom line's part goes on each of its alternates (ADR-0024).
+
+    A pin is mapped to the alternate's pin that shares a function with it when
+    exactly one does; otherwise the row says "none" or "several" and lists the
+    candidates, and nothing is chosen. Two pins on different nets mapped to
+    one pin of the alternate are marked "clash" (_mark_clashes). Where either
+    record lists no pins, or the part's lists no such pin, the row is "not
+    compared" and "unlisted" names that record. functions is what load_pin_functions gives.
+
+    It reads a manifest the validator has accepted and refuses nothing. Rows
+    come in bom order, then alternate order, then the order the pins are first
+    wired; a pin on several wires is one row.
+    """
+    wiring = [wire for wire in _as_list(project.get("wiring")) if isinstance(wire, dict)]
+    rows = []
+    for line in _as_list(project.get("bom")):
+        if not isinstance(line, dict):
+            continue
+        ref, part = line.get("ref"), line.get("part_id")
+        alternates = [a for a in _as_list(line.get("alternates")) if isinstance(a, str)]
+        if not (alternates and isinstance(ref, str)):
+            continue
+        wired = {}
+        for wire in wiring:
+            for side in ("from", "to"):
+                end = wire.get(side)
+                if isinstance(end, str) and end.startswith(ref + "."):
+                    wired.setdefault(end[len(ref) + 1:], wire.get("net"))
+        own = functions.get(part) if isinstance(part, str) else None
+        for alternate in alternates:
+            theirs = functions.get(alternate)
+            batch = []
+            for pin, net in wired.items():
+                row = {"ref": ref, "part": part, "alternate": alternate, "pin": pin,
+                       "net": net, "to": None, "candidates": [], "unlisted": None}
+                if own is None or pin not in own:
+                    row["outcome"], row["unlisted"] = "not compared", part
+                elif theirs is None:
+                    row["outcome"], row["unlisted"] = "not compared", alternate
+                else:
+                    row["candidates"] = [name for name, kinds in theirs.items()
+                                         if kinds & own[pin]]
+                    if len(row["candidates"]) == 1:
+                        row["to"], row["outcome"] = row["candidates"][0], "mapped"
+                    else:
+                        row["outcome"] = "several" if row["candidates"] else "none"
+                batch.append(row)
+            _mark_clashes(batch)
+            rows.extend(batch)
+    return rows
+
+
+def _mark_clashes(rows: list) -> None:
+    """Mark as "clash" the mapped rows of one alternate that share a target pin.
+
+    Each row is a different wired pin of the line's part, so two rows with the
+    same target would put two of the part's pins on one pin of the alternate.
+    That is a clash only when the rows' nets differ: the swap would join them.
+    """
+    by_target = {}
+    for row in rows:
+        if row["outcome"] == "mapped":
+            by_target.setdefault(row["to"], []).append(row)
+    for group in by_target.values():
+        # Two pins on one net may share a pin of the alternate, as two ground
+        # pins do; pins on different nets would be shorted (Benji's choice).
+        if len({row["net"] for row in group}) > 1:
+            for row in group:
+                row["outcome"] = "clash"
+
+
+def alternate_line(name: str, row: dict) -> str:
+    """One row of alternate_pin_map as validate.py prints it."""
+    at = f"{name}: {row['ref']}.{row['pin']} on {row['alternate']}"
+    if row["outcome"] == "mapped":
+        return f"{at}: {row['to']}"
+    if row["outcome"] == "clash":
+        return (f"{at}: {row['to']}, which another wired pin also maps to; "
+                "wire it by hand")
+    if row["outcome"] == "several":
+        return (f"{at}: shares a function with {_listed(row['candidates'])}; "
+                "wire it by hand")
+    if row["outcome"] == "none":
+        return f"{at}: no pin shares a function with it; wire it by hand"
+    return f"{at}: not compared; the record of {row['unlisted']} does not list that pin"
+
+
 def check_project(path: Path, ids: set, capabilities: set,
                   provides: dict | None = None, pins: dict | None = None,
                   counts: dict | None = None) -> list:
@@ -2942,6 +3057,9 @@ def main() -> int:
     parser.add_argument("--write-inventory-proposal-v1-schema", action="store_true",
                         help="write schema/inventory-proposal.v1.schema.json from the "
                              "proposal's version 1 tables and exit")
+    parser.add_argument("--alternates", action="store_true",
+                        help="print where every wired pin goes on each alternate, not only "
+                             "the pins that need wiring by hand (ADR-0024)")
     args = parser.parse_args()
 
     if args.write_inventory_proposal_v1_schema:
@@ -2980,15 +3098,22 @@ def main() -> int:
 
     provides = load_provides(args.parts)
     pins = load_pins(args.parts)
+    functions = load_pin_functions(args.parts)
     ids, capabilities = set(provides), set().union(*provides.values())
     failures, counts = [], {"checked": 0, "unchecked": 0}
+    swaps = []
 
     projects = sorted((ROOT / "data" / "projects").glob("*.json"))
     if not projects:
         print("no projects found under data/projects", file=sys.stderr)
         return 1
     for path in projects:
-        failures.extend(check_project(path, ids, capabilities, provides, pins, counts))
+        found = check_project(path, ids, capabilities, provides, pins, counts)
+        failures.extend(found)
+        if not found:
+            project = json.loads(path.read_text(encoding="utf-8"))
+            if project.get("schema_version") == 1:
+                swaps.extend((path.name, row) for row in alternate_pin_map(project, functions))
 
     if inventory.path.exists():
         failures.extend(check_inventory(inventory.path, ids))
@@ -3009,6 +3134,17 @@ def main() -> int:
         f"wire ends: {counts['checked']} checked against their part's pin list, "
         f"{counts['unchecked']} unchecked (the part's record lists no pins)"
     )
+    tally = {outcome: 0 for outcome in ALTERNATE_OUTCOMES}
+    for _, row in swaps:
+        tally[row["outcome"]] += 1
+    print(
+        f"alternates: {tally['mapped']} wired pin(s) map to one pin of the alternate by a "
+        f"shared function; {tally['none']} share a function with none, {tally['several']} "
+        f"with several, {tally['clash']} clash, {tally['not compared']} not compared"
+    )
+    for name, row in swaps:
+        if args.alternates or row["outcome"] != "mapped":
+            print(f"  {alternate_line(name, row)}")
     return 1 if failures else 0
 
 

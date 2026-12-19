@@ -740,3 +740,28 @@ Not in this change: board pin records (an OpenPartsCore schema decision: `module
 - **Refuse an end on a part without a pin list.** env-monitor-modules would be refused for its board, whose record cannot carry pins, and so would any project wired to a board.
 - **Match pin names without regard to case.** A manifest that says `vin` where the part says `VIN` would pass and be printed as written; the hint gives the right name instead.
 - **Default `pins` to an empty map.** Every caller that did not pass it would pass every end unchecked, and nothing would say so but a count nobody printed.
+
+## ADR-0024 — Where a wired pin goes on an alternate is found by a shared pin function, and reported, not refused
+
+**Date:** 2026-12-19
+**Status:** accepted. `scripts/validate.py` prints the report after its summary; nothing is refused, and the exit code is unchanged.
+
+**Context.** A version 1 bom line may name `alternates`, parts that do the same job (ADR-0009), and the advisor counts an alternate as meeting the line's need. The `wiring` is written with the line's own part's pin names, and an alternate's record may name the same pins otherwise: env-monitor-modules wires its Adafruit BME280 at `U2.VIN`, `U2.GND`, `U2.SDI` and `U2.SCK`, and the SparkFun alternate's matching pins are `3V3`, `GND`, `SDA` and `SCL`. ADR-0023 checks a wire end against the line's own part only, so nothing said how a swapped part is wired (studio plan, row M4, rung 2).
+
+**Decision.**
+
+- **A shared function (Benji's choice).** OpenPartsCore gives each pin of a module record a list of `functions` (ADR-0010 there). A wired pin of the line's part maps to the alternate's pin whose functions share at least one with it, when exactly one pin does. No pin, or several, is listed with the candidates and nothing is chosen. Requiring the same list of functions was rejected below.
+- **A clash only across nets (Benji's choice).** Two wired pins of the part that map to one pin of the alternate are marked as a clash when their wires are on different nets, since the swap would join them. On one net, as two ground pins are, both stay mapped.
+- **Reported, never refused.** `validate.alternate_pin_map(project, functions)` gives one row per wired pin of the part, per alternate: `mapped`, `none`, `several`, `clash`, or `not compared` when either record lists no pins or the part's record does not list the pin, with `unlisted` naming that record. A pin on several wires is one row. `validate.py` runs it on each version 1 manifest it accepted and prints one line of counts. It prints each row that is not `mapped`, or every row with `--alternates`. A manifest is never refused for it: wiring a substitute is a person's job, and the report says where to look.
+- **Pin functions are read as pins are.** `validate.load_pin_functions(parts_dir)` gives each part id whose record lists its pins, with each pin's functions (`validate.pin_functions_of(entry)`). It lists the same part ids as `load_pins`.
+
+**Consequences.** All 8 wired pins of env-monitor-modules map to one pin each on their alternate: on the SparkFun BME280, `VIN` to `3V3`, `GND` to `GND`, `SDI` to `SDA` and `SCK` to `SCL`, and on the SparkFun display, `VIN`, `GND`, `Data` and `Clk` to `3V3`, `GND`, `SDA` and `SCL`. None clash and none is left unmapped. `tests/test_alternate_pins.py` holds each outcome, both clash cases, a pin on several wires, a ref that begins another ref, the printed lines, and those 8 rows read from the records themselves.
+
+Not in this change: a board's alternates, since a board's record lists no pins (ADR-0023); a check that the alternate's mapped pin is in the same voltage domain; the advisor or `plan_build` showing the map; an alternate's quantity.
+
+**Alternatives rejected.**
+
+- **The same list of functions.** It maps 6 of the 8 pins. The Adafruit display's `Data` and `Clk` are I2C and SPI pins, while the SparkFun display's `SDA` and `SCL` are I2C only, so those two are left unmapped.
+- **A pin map written into the bom line.** The manifest author would write by hand what the records already say, and a written map can disagree with the records with nothing to notice.
+- **Refuse a manifest with an unmapped pin.** An alternate with a pin no function matches would make a manifest wrong that is right for its own part.
+- **Pick one of several candidates,** for example the pin with the most functions in common. On a module with separate I2C and SPI data pins it would pick for a bus the wiring does not name.
