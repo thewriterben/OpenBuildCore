@@ -80,9 +80,9 @@ def _load():
     inventory_path = _source("inventory").path
     parts_dir = Path(os.getenv("OPC_DIR", str(advisor.DEFAULT_PARTS)))
     registry = advisor.load_registry(parts_dir)
-    owned = advisor.load_inventory(inventory_path, registry)
+    held = advisor.read_inventory(inventory_path, registry)
     projects = advisor.load_projects(ROOT / "data" / "projects")
-    return registry, owned, projects
+    return registry, held, projects
 
 
 def _machines_or_none():
@@ -180,12 +180,28 @@ def what_can_i_build() -> dict:
     The evaluations are under `results`. `data_source` says which inventory
     and machines file they were judged against, and whether either is the
     shipped example rather than the user's.
+
+    With a version 1 inventory each answer also says what it rests on
+    (ADR-0020). An estimated unit (weighed, read from a label, guessed from a
+    picture) still satisfies a requirement, so `buildable` is as it was; but
+    every entry of `allocated`, in `satisfied`, `gaps` and `optional`, carries
+    `qty_estimated`, how many of its `qty` rest on an estimate and not a count.
+    Counted units are taken first, so units rest on an estimate only once a
+    part's counted units run out across the project. The result's
+    `rests_on_estimate` is true when any need does (an optional line never
+    makes it true). If the project is also `buildable`, it is buildable if
+    the estimates hold; if it has gaps it is not buildable either way.
+    Each gap carries `probably_have`, a list of {part_id, qty} for inferred
+    parts that would meet it: they are not owned, never allocated and never
+    make a project buildable. With a version 0 inventory none of these keys
+    is present.
     """
-    registry, owned, projects = _load()
+    registry, held, projects = _load()
     machines = _machines_or_none()
     return {
         "data_source": _data_source("inventory", "machines"),
-        "results": [advisor.evaluate(p, owned, registry, machines) for p in projects],
+        "results": [advisor.evaluate(p, held["owned"], registry, machines,
+                                  **advisor.matcher_inputs(held)) for p in projects],
     }
 
 
@@ -201,13 +217,29 @@ def gaps(project_id: str) -> dict:
     its printed parts need, matched to spools by their registry identity, and
     `optional`, the parts its bill of materials marks optional. A missing
     filament class keeps it from being buildable; an optional part never does.
+
+    With a version 1 inventory each answer also says what it rests on
+    (ADR-0020). An estimated unit (weighed, read from a label, guessed from a
+    picture) still satisfies a requirement, so `buildable` is as it was; but
+    every entry of `allocated`, in `satisfied`, `gaps` and `optional`, carries
+    `qty_estimated`, how many of its `qty` rest on an estimate and not a count.
+    Counted units are taken first, so units rest on an estimate only once a
+    part's counted units run out across the project. The result's
+    `rests_on_estimate` is true when any need does (an optional line never
+    makes it true). If the project is also `buildable`, it is buildable if
+    the estimates hold; if it has gaps it is not buildable either way.
+    Each gap carries `probably_have`, a list of {part_id, qty} for inferred
+    parts that would meet it: they are not owned, never allocated and never
+    make a project buildable. With a version 0 inventory none of these keys
+    is present.
     """
-    registry, owned, projects = _load()
+    registry, held, projects = _load()
     match = next((p for p in projects if p["id"] == project_id), None)
     if match is None:
         known = ", ".join(p["id"] for p in projects)
         raise ValueError(f"unknown project '{project_id}'. Known: {known}")
-    return {**advisor.evaluate(match, owned, registry, _machines_or_none()),
+    return {**advisor.evaluate(match, held["owned"], registry, _machines_or_none(),
+                              **advisor.matcher_inputs(held)),
             "data_source": _data_source("inventory", "machines")}
 
 
@@ -226,11 +258,15 @@ def shopping_list(project_ids: str = "", simultaneous: bool = False) -> dict:
     Filament no spool in stock supplies is listed apart, under `filament`,
     without a quantity: its mass is not estimated yet, so the basis above
     cannot apply to it.
+
+    Quantities are what they were: an estimate does not change what is short,
+    and an inferred part is not subtracted from it.
     """
-    registry, owned, projects = _load()
+    registry, held, projects = _load()
     chosen = _chosen(projects, project_ids)
     machines = _machines_or_none()
-    results = [advisor.evaluate(p, owned, registry, machines) for p in chosen]
+    results = [advisor.evaluate(p, held["owned"], registry, machines,
+                                  **advisor.matcher_inputs(held)) for p in chosen]
     return {
         "basis": "simultaneous" if simultaneous else "sequential",
         "items": advisor.shopping_list(results, simultaneous),
@@ -274,10 +310,11 @@ def sourcing_export(as_of: str, max_age_days: int, project_ids: str = "",
     is recorded for; `left_out_of_distributor_files` says what it leaves out
     and why. Optional lines stay out of those files unless `include_optional`.
     """
-    registry, owned, projects = _load()
+    registry, held, projects = _load()
     chosen = _chosen(projects, project_ids)
     machines = _machines_or_none()
-    results = [advisor.evaluate(p, owned, registry, machines) for p in chosen]
+    results = [advisor.evaluate(p, held["owned"], registry, machines,
+                                  **advisor.matcher_inputs(held)) for p in chosen]
     return {**advisor.sourcing_export(results, chosen, registry, simultaneous, as_of,
                                       max_age_days, include_optional),
             "data_source": _data_source("inventory", "machines")}
@@ -324,15 +361,20 @@ def plan_build(project_id: str, as_of: str, max_age_days: int) -> dict:
     `as_of` (YYYY-MM-DD) and `max_age_days` are yours to state, as in
     `sourcing_export`: the clock is never read.
 
+    `have_and_need` is judged as `gaps` is, so with a version 1 inventory it
+    carries `qty_estimated`, `rests_on_estimate` and each gap's
+    `probably_have`, as described there.
+
     This writes nothing and reaches no network. A preview carries
     `data_source`, since it was judged against the inventory and the machines;
     a decline holds nothing computed from either and carries none.
     """
     manifest_path = plan_build_lib.catalogue_manifest(project_id)
-    registry, owned, _ = _load()
+    registry, held, _ = _load()
     result = plan_build_lib.preview_file(
-        manifest_path, owned, registry, _machines_or_none(), _refusal_spec(),
-        as_of=as_of, max_age_days=max_age_days, from_catalogue=True)
+        manifest_path, held["owned"], registry, _machines_or_none(), _refusal_spec(),
+        as_of=as_of, max_age_days=max_age_days, from_catalogue=True,
+        **advisor.matcher_inputs(held))
     if result["status"] == "preview":
         result["data_source"] = _data_source("inventory", "machines")
     return result

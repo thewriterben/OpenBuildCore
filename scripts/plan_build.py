@@ -319,14 +319,17 @@ def _read_list(spec_path: Path) -> tuple[dict | None, list]:
 
 def preview(project: dict, owned: dict, registry: dict, machines: list | None,
             spec_path: Path, *, as_of: str, max_age_days: int,
-            from_catalogue: bool = False) -> dict:
+            from_catalogue: bool = False, estimated: dict | None = None,
+            probably_have: dict | None = None) -> dict:
     """The preview of one project: a dict with `status` "preview" or "declined".
 
     `project` is a manifest the validator has passed; preview_file() runs the
     validator and then calls this. `owned`, `registry` and `machines` are what
     advisor.evaluate() takes. `as_of` and `max_age_days` are what the sourcing
     export takes: stated by the caller, never read from the clock (ADR-0012).
-    `from_catalogue` says the manifest was loaded from this repository's
+    `estimated` and `probably_have` are what a version 1 inventory adds, passed
+    to advisor.evaluate() as it takes them (ADR-0020); None leaves the answer as
+    it was. `from_catalogue` says the manifest was loaded from this repository's
     catalogue, which is the caller's knowledge and not the file's claim.
 
     A declined preview holds the reasons and the refusal block and nothing of
@@ -338,7 +341,8 @@ def preview(project: dict, owned: dict, registry: dict, machines: list | None,
     if declines:
         return _declined(project.get("id"), project.get("name"), refusal, declines)
 
-    result = advisor.evaluate(project, owned, registry, machines)
+    result = advisor.evaluate(project, owned, registry, machines,
+                             estimated=estimated, probably_have=probably_have)
     export = advisor.sourcing_export([result], [project], registry, False, as_of, max_age_days)
     counts = export["counts"]
     return {
@@ -368,7 +372,8 @@ def preview(project: dict, owned: dict, registry: dict, machines: list | None,
 
 def preview_file(manifest_path: Path, owned: dict, registry: dict, machines: list | None,
                  spec_path: Path, *, as_of: str, max_age_days: int,
-                 from_catalogue: bool = False) -> dict:
+                 from_catalogue: bool = False, estimated: dict | None = None,
+                 probably_have: dict | None = None) -> dict:
     """Validate a manifest file, then preview it. An invalid manifest is declined."""
     manifest_path = Path(manifest_path)
     capabilities = set().union(*(advisor.capabilities_of(entry) for entry in registry.values()))
@@ -390,7 +395,8 @@ def preview_file(manifest_path: Path, owned: dict, registry: dict, machines: lis
         return _declined(manifest_path.stem, None, refusal, declines)
     project = json.loads(manifest_path.read_text(encoding="utf-8"))
     return preview(project, owned, registry, machines, spec_path, as_of=as_of,
-                   max_age_days=max_age_days, from_catalogue=from_catalogue)
+                   max_age_days=max_age_days, from_catalogue=from_catalogue,
+                   estimated=estimated, probably_have=probably_have)
 
 
 def catalogue_manifest(project_id: str) -> Path:
@@ -429,6 +435,18 @@ def render(result: dict) -> str:
             out.append(f"    {category['id']}: on the list, stance: {category['stance']}")
     need = result["have_and_need"]
     out.append(f"  parts: {advisor.status_of(need)}")
+    if need.get("rests_on_estimate"):
+        out.append("    " + advisor.estimate_verdict(need))
+    for record in need["satisfied"] + need["gaps"]:
+        rough = [f"{a['qty_estimated']} of {a['qty']}x {a['part_id']}"
+                 for a in record["allocated"] if a.get("qty_estimated")]
+        if rough:
+            out.append(f"    {record['requirement']}: an estimate, not a count: "
+                       + ", ".join(rough))
+    for gap in need["gaps"]:
+        for held in gap.get("probably_have") or ():
+            out.append(f"    {gap['requirement']}: probably have {held['qty']}x "
+                       f"{held['part_id']} (inferred, not counted)")
     for line in result["to_buy"]["lines"]:
         sources = ", ".join(f"{hint['source']} (checked {hint['checked_on']}, "
                             f"{hint['freshness']})" for hint in line["hints"])
@@ -504,16 +522,16 @@ def main() -> int:
 
     registry = advisor.load_registry(args.parts)
     try:
-        owned = advisor.load_inventory(inventory_source.path, registry)
+        held = advisor.read_inventory(inventory_source.path, registry)
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 2
     machines = (machines_lib.load_machines(machines_source.path)
                 if machines_source.path.exists() else None)
     try:
-        result = preview_file(manifest_path, owned, registry, machines, args.spec,
+        result = preview_file(manifest_path, held["owned"], registry, machines, args.spec,
                               as_of=args.as_of, max_age_days=args.max_age_days,
-                              from_catalogue=from_catalogue)
+                              from_catalogue=from_catalogue, **advisor.matcher_inputs(held))
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 2

@@ -134,7 +134,12 @@ def held_in_v1(doc: dict) -> dict:
 
 
 def load_inventory(path: Path, registry: dict) -> dict:
-    """Part id to quantity owned: `read_inventory`'s `owned`, for the matcher."""
+    """Part id to quantity owned: `read_inventory`'s `owned`, and nothing else.
+
+    The matcher no longer uses this: it reads the whole of `read_inventory`, so
+    that an answer can say what rests on an estimate and what is only probably
+    held (ADR-0020). It stays for a caller that needs the owned counts alone.
+    """
     return read_inventory(path, registry)["owned"]
 
 
@@ -237,6 +242,19 @@ def take(candidates: list[str], need: int, remaining: dict) -> tuple[list, int]:
             remaining[pid] -= got
             need -= got
     return allocated, need
+
+
+def estimated_share(taken_before: int, got: int, owned: int, estimated: int) -> int:
+    """How many of `got` units of one part, just allocated, rest on an estimate.
+
+    `owned` units of the part are held, `estimated` of them by an estimate
+    (weighed, read from a label, guessed from a picture) and the rest counted.
+    `taken_before` units of it went to earlier lines of the same project, so
+    this allocation is units `taken_before + 1` to `taken_before + got`.
+    The answer is between 0 and `got`.
+    """
+    counted = owned - estimated
+    return max(0, min(got, taken_before + got - counted))
 
 
 def spool_class(entry: dict) -> str | None:
@@ -366,7 +384,8 @@ def fabricate(req: dict, machines: list | None) -> dict:
 
 
 def evaluate(project: dict, owned: dict, registry: dict,
-             machines: list | None = None) -> dict:
+             machines: list | None = None, *, estimated: dict | None = None,
+             probably_have: dict | None = None) -> dict:
     """Allocate owned parts to a project's requirements, exclusively.
 
     Specific-part requirements are settled first: they have exactly one way to
@@ -375,6 +394,22 @@ def evaluate(project: dict, owned: dict, registry: dict,
 
     Made parts are evaluated separately against `machines` and never enter the
     parts allocation or the shopping list - see fabricate().
+
+    `estimated` and `probably_have` are what a version 1 inventory adds
+    (`read_inventory`'s keys of those names, ADR-0020). Left as None, as for a
+    version 0 inventory or a caller that passes only `owned`, the result is
+    what it always was, with no new key. Given `estimated` (part id to how many
+    owned units rest on an estimate), an estimated unit still satisfies a
+    requirement, but each allocated entry says in `qty_estimated` how many of
+    its units do, and the result says in `rests_on_estimate` whether a need
+    rests on one. Counted units are taken first, so units rest on an estimate
+    only once a part's counted units run out across the project. Given
+    `probably_have`, each gap lists under `probably_have` the inferred parts
+    that would meet it. Inferred parts are never allocated.
+
+    Filament lines do not take spools out of the stock by count (they list the
+    spools of a class that are held), so there is no unit of them to be
+    counted or estimated, and they carry no `qty_estimated`.
 
     `requires` is the list of needs in both schema versions (ADR-0008 kept its
     shape for that). A version 1 bill of materials adds no needs of its own:
@@ -385,6 +420,20 @@ def evaluate(project: dict, owned: dict, registry: dict,
     bom = (project.get("bom") or []) if version == 1 else []
     remaining = dict(owned)
     satisfied, gaps, fabricated = [], [], []
+    taken: dict[str, int] = {}
+
+    def allocated_records(pairs: list) -> list:
+        """The `allocated` entries, with the estimate share when the inventory says."""
+        records = []
+        for part_id, qty in pairs:
+            record = {"part_id": part_id, "qty": qty}
+            if estimated is not None:
+                record["qty_estimated"] = estimated_share(
+                    taken.get(part_id, 0), qty, owned.get(part_id, 0),
+                    estimated.get(part_id, 0))
+            taken[part_id] = taken.get(part_id, 0) + qty
+            records.append(record)
+        return records
 
     to_make = [r for r in project.get("requires", []) if r.get("make")]
     for req in to_make:
@@ -419,7 +468,7 @@ def evaluate(project: dict, owned: dict, registry: dict,
             "requirement": label,
             "note": req.get("note", ""),
             "qty_required": int(req.get("qty", 1)),
-            "allocated": [{"part_id": p, "qty": q} for p, q in allocated],
+            "allocated": allocated_records(allocated),
         }
         if alternates:
             record["alternates"] = alternates
@@ -428,6 +477,11 @@ def evaluate(project: dict, owned: dict, registry: dict,
         else:
             record["qty_short"] = need
             record["suggestions"] = suggest(req, registry, owned, alternates)
+            if probably_have is not None:
+                record["probably_have"] = inferred_for(
+                    probably_have, candidates if req.get("part_id") else sorted(
+                        pid for pid in probably_have
+                        if pid in registry and req["capability"] in capabilities_of(registry[pid])))
             gaps.append(record)
 
     # Filament is a need too (studio plan, section 11), so it is matched
@@ -450,7 +504,7 @@ def evaluate(project: dict, owned: dict, registry: dict,
             "part_id": line["part_id"],
             "role": line.get("role"),
             "qty_required": int(line.get("qty", 1)),
-            "allocated": [{"part_id": p, "qty": q} for p, q in allocated],
+            "allocated": allocated_records(allocated),
             "qty_short": short,
         }
         if line_alternates:
@@ -469,7 +523,7 @@ def evaluate(project: dict, owned: dict, registry: dict,
     else:
         makeable = all(f["status"] == "makeable" for f in fabricated)
 
-    return {
+    result = {
         "project": project["id"],
         "name": project["name"],
         "buildable": not gaps and all(f["status"] != "missing" for f in filament),
@@ -480,6 +534,29 @@ def evaluate(project: dict, owned: dict, registry: dict,
         "filament": filament,
         "optional": optional,
     }
+    if estimated is not None:
+        # Optional lines never decide `buildable`, so they never decide this.
+        result["rests_on_estimate"] = any(
+            entry["qty_estimated"] for record in satisfied + gaps
+            for entry in record["allocated"])
+    return result
+
+
+def matcher_inputs(held: dict) -> dict:
+    """The keyword arguments `evaluate` takes from what `read_inventory` returned.
+
+    Empty for a version 0 inventory, which says nothing of estimates or
+    inferred lines, so its answers keep their old shape.
+    """
+    if held["estimated"] is None:
+        return {}
+    return {"estimated": held["estimated"], "probably_have": held["probably_have"]}
+
+
+def inferred_for(probably_have: dict, part_ids: list) -> list[dict]:
+    """The inferred parts among `part_ids`, as {part_id, qty}, sorted by part id."""
+    return [{"part_id": pid, "qty": probably_have[pid]}
+            for pid in sorted(set(part_ids)) if probably_have.get(pid)]
 
 
 def suggest(req: dict, registry: dict, owned: dict,
@@ -619,17 +696,40 @@ def status_of(result: dict) -> str:
     return "BUILDABLE"
 
 
+def estimate_verdict(result: dict) -> str:
+    """The line a project that rests on an estimate gets, for the text views."""
+    if result["buildable"]:
+        return ("buildable if the estimates hold: some of the units it uses are an "
+                "estimate, not a count")
+    return "some of the units it uses are an estimate, not a count"
+
+
+def _render_estimate(record: dict) -> None:
+    """Say, under a line, how many of its units are an estimate. Silent when none."""
+    rough = [f"{a['qty_estimated']} of {a['qty']}x {a['part_id']}"
+             for a in record["allocated"] if a.get("qty_estimated")]
+    if rough:
+        print("           an estimate, not a count: " + ", ".join(rough))
+
+
 def render(result: dict) -> None:
     print(f"[{status_of(result)}] {result['name']}  ({result['project']})")
+    if result.get("rests_on_estimate"):
+        print(f"    {estimate_verdict(result)}")
     for item in result["satisfied"]:
         using = ", ".join(f"{a['qty']}x {a['part_id']}" for a in item["allocated"])
         print(f"    ok   {item['requirement']:<34} <- {using}")
+        _render_estimate(item)
     for gap in result["gaps"]:
         have = sum(a["qty"] for a in gap["allocated"])
         print(
             f"    NEED {gap['requirement']:<34} "
             f"short {gap['qty_short']} of {gap['qty_required']} (have {have})"
         )
+        _render_estimate(gap)
+        for held in gap.get("probably_have") or ():
+            print(f"           probably have {held['qty']}x {held['part_id']} "
+                  "(inferred, not counted)")
         for suggestion in gap["suggestions"]:
             print(f"           consider {suggestion['part_id']} - {suggestion['name']}")
     for line in result["filament"]:
@@ -749,6 +849,7 @@ def main() -> int:
         # an Exception into a tool error but lets SystemExit end the server.
         raise SystemExit(str(exc)) from None
     owned = held["owned"]
+    inferred = matcher_inputs(held)
     machines = (machines_lib.load_machines(machines_source.path)
                 if machines_source.path.exists() else None)
 
@@ -793,7 +894,7 @@ def main() -> int:
             print(f"unknown project '{args.project}'. Known: "
                   + ", ".join(p["id"] for p in projects), file=sys.stderr)
             return 2
-        result = evaluate(match, owned, registry, machines)
+        result = evaluate(match, owned, registry, machines, **inferred)
         print(json.dumps(result, indent=2) if args.json else "", end="")
         if not args.json:
             render(result)
@@ -809,7 +910,7 @@ def main() -> int:
             if unknown:
                 print(f"unknown project(s): {', '.join(sorted(unknown))}", file=sys.stderr)
                 return 2
-        results = [evaluate(p, owned, registry, machines) for p in chosen]
+        results = [evaluate(p, owned, registry, machines, **inferred) for p in chosen]
         if args.command == "sourcing":
             if args.as_of is None or args.max_age_days is None:
                 print("sourcing needs --as-of YYYY-MM-DD and --max-age-days N: "
@@ -846,7 +947,7 @@ def main() -> int:
             render_shopping(items, args.simultaneous, filament)
         return 0
 
-    results = [evaluate(p, owned, registry, machines) for p in projects]
+    results = [evaluate(p, owned, registry, machines, **inferred) for p in projects]
     if args.json:
         print(json.dumps(results, indent=2))
         return 0

@@ -628,3 +628,36 @@ Not in this change: an estimate a person types, which needs a count method versi
 - **Writing into the store, or applying at once.** A proposal reaches a store's inventory only through an apply, which a person runs with the SHA-256 of the file, the hash the preview prints once it has shown what the proposal would do (ADR-0017); a maker that applied would skip that reading. A file it left in a store would be taken for part of the store: an export holds every file under the store's folder (ADR-0013), and a file directly in its `applied/` folder stops every apply and undo (ADR-0017).
 - **Printing the hash.** A person could confirm a proposal they had not previewed.
 - **Ids from the clock or at random.** The same lines would make a different file each time, and a test could not say what it expects.
+
+---
+
+## ADR-0020 — The matcher reads the whole version 1 inventory: an answer says what rests on an estimate, and a gap says what is probably held
+
+**Date:** 2026-12-18
+**Status:** accepted. `advisor.evaluate`, the advisor's commands, obc_mcp's `what_can_i_build`, `gaps`, `shopping_list`, `sourcing_export` and `plan_build`, and `scripts/plan_build.py` read what `advisor.read_inventory` returns, not its `owned` alone. Nothing in a version 0 answer changes.
+
+**Context.** ADR-0015 gave an inventory line a confidence class and a count method, and `read_inventory` returns, beside `owned`, how many owned units rest on an estimate (`estimated`) and the `inferred` lines (`probably_have`). The matcher read only `owned`: `advisor.load_inventory` returned `read_inventory(...)["owned"]` and every caller passed that alone to `advisor.evaluate`. So an answer never said that a part it allocated was in part a weighed bag or a picture's guess, and an inferred line, which is rightly not owned, was shown nowhere in a matcher answer. Section 9.2 of the studio plan has the matcher show inferred items apart, as "probably have".
+
+**Decision.**
+
+- **Estimate-rule = Flag (Benji's choice).** An estimated count still satisfies a requirement, exactly as before: `buildable` and `makeable` keep their meaning and their value. Each answer marks what rests on an estimate, and a project that is buildable only with estimated units is shown as buildable if the estimates hold.
+- **Allocation rule = Counted-first (Benji's choice).** Counted units of a part are taken first, so units rest on an estimate only once a part's counted units run out across the project. `advisor.estimated_share(taken_before, got, owned, estimated)` is that rule: of the units `taken_before + 1` to `taken_before + got`, those past the `owned - estimated` counted ones. `taken_before` is how many units of that part earlier allocations in the same `evaluate` took, in the order the allocation already runs in: the needs in their sorted order, then the optional lines. A part and its alternate are tracked apart, each with its own counts.
+- **`evaluate` gains two keyword-only arguments, `estimated` and `probably_have`, both `None` by default.** With `estimated` `None` (a version 0 inventory, or a caller that passes only `owned`) the result is what it was, with no new key; `tests/test_v0_parity.py` is unchanged. `advisor.matcher_inputs(held)` gives the two arguments from what `read_inventory` returned, and nothing for a version 0 inventory.
+- **With `estimated` a dict:** every entry of every `allocated` list, in `satisfied`, `gaps` and `optional`, carries `qty_estimated`, how many of its `qty` rest on an estimate. The result carries `rests_on_estimate`, true when any entry in `satisfied` or `gaps` has `qty_estimated` above 0. An optional line takes estimated units and shows them, but never makes `rests_on_estimate` true, since it never decides `buildable`.
+- **With `probably_have` a dict:** each gap carries `probably_have`, a list of `{"part_id", "qty"}` for the inferred parts that would meet it, sorted by part id and empty when none would: the part and the alternates its bill of materials allows for a part requirement, and the inferred parts with that capability for a capability requirement. An inferred part is never allocated, never subtracted from a shortfall and never makes a project buildable.
+- **Filament takes nothing by count.** `filament_lines` lists the spools of a material class that are held and takes none out of the stock, so there is no unit of one to be counted or estimated. Its lines carry no `qty_estimated` and `rests_on_estimate` does not look at them. Whether a held spool is a counted one is not said in this change.
+- **Every caller passes both.** The advisor's `what-can-i-build`, `gaps`, `shopping-list` and `sourcing`, obc_mcp's `_load` (which now keeps what `read_inventory` returns) and so its tools, and `plan_build.preview` and `preview_file` (as keyword arguments, `None` by default, so another caller keeps working). `advisor.load_inventory` stays for a caller that needs `owned` alone; the matcher no longer uses it.
+- **Printed output.** For a version 1 inventory a line that rests on an estimate says how many of its units are an estimate, a project that rests on one says it is buildable if the estimates hold (when it is short of something else it says only that some of its units are an estimate, since "buildable" would be false), and a gap names the parts probably held as inferred, not counted. A version 0 inventory prints byte for byte what it printed. The tool descriptions in obc_mcp say what the new keys mean.
+- **Shopping list and sourcing quantities do not change.** An estimate does not change what is short, and an inferred part is not subtracted from it.
+
+**Consequences.** A test holds the worked example (ten held, six counted and four weighed; one line needing 3 and another 5 give `qty_estimated` 0 and 2), counted-first across a part and its alternate and across needs, a capability need, an optional line, a version 1 inventory with no estimate, the version 0 shape, an inferred part through an alternate and a capability, the MCP tools and the two command lines, and the shopping list being the same with and without estimates. A weighed bag of resistors still counts, and the answer says so.
+
+Not in this change: converting a version 0 file; any MCP tool that proposes or applies; confirming an inferred line; anything that writes estimates or inferred lines; the validator and the schemas.
+
+**Alternatives rejected.**
+
+- **Exclude: an estimate never satisfies a requirement.** Safer, but a weighed bag of resistors stops counting, and it changes what an existing method means before anything writes estimates.
+- **Split: weighed satisfies, a picture's guess does not.** It needs a rule for each count method.
+- **Whole-part: any estimate flags every unit of that part.** It flags a project that the counted units alone could build.
+- **Estimate-first: estimated units are taken first.** The most pessimistic reading, and it flags projects the counted units could build.
+- **Allocating inferred parts as a fallback.** It would make an unconfirmed guess decide `buildable`, which ADR-0015 kept it from doing.
