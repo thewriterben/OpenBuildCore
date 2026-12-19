@@ -18,6 +18,10 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
+# What read_inventory returns for a version 0 file holding nothing: obc_mcp's _load
+# passes it on whole.
+HELD_NOTHING = {"schema_version": 0, "owned": {}, "probably_have": {}, "estimated": None,
+                "unidentified": []}
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import advisor  # noqa: E402
@@ -512,7 +516,7 @@ class McpSourcingTests(unittest.TestCase):
         sys.path.insert(0, str(ROOT))
         from obc_mcp import server
         thing = project([line("U1", SENSOR, [hint()])])
-        with mock.patch.object(server, "_load", return_value=(registry(), {}, [thing])), \
+        with mock.patch.object(server, "_load", return_value=(registry(), HELD_NOTHING, [thing])), \
                 mock.patch.object(server, "_machines_or_none", return_value=None):
             export = server.sourcing_export(as_of="2026-12-15", max_age_days=90)
             with self.assertRaises(ValueError):

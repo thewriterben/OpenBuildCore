@@ -18,6 +18,10 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
+# What read_inventory returns for a version 0 file holding nothing: obc_mcp's _load
+# passes it on whole.
+HELD_NOTHING = {"schema_version": 0, "owned": {}, "probably_have": {}, "estimated": None,
+                "unidentified": []}
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import advisor  # noqa: E402
@@ -390,7 +394,7 @@ class McpListProjectsTests(unittest.TestCase):
         unstated = {"id": "old", "name": "Old", "requires": []}
         written = fixture()
         written["difficulty"] = None
-        with mock.patch.object(server, "_load", return_value=({}, {}, [unstated, written])):
+        with mock.patch.object(server, "_load", return_value=({}, HELD_NOTHING, [unstated, written])):
             listed = server.list_projects()
         self.assertEqual([(p["schema_version"], p["difficulty"]) for p in listed],
                          [(0, None), (1, None)])
