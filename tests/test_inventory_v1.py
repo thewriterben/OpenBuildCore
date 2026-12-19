@@ -868,13 +868,17 @@ class ShippedExampleTests(unittest.TestCase):
                          ["unmarked-breakout"])
         self.assertEqual(held["probably_have"], {})
 
-    def test_the_store_still_starts_a_new_inventory_at_version_0(self):
+    def test_a_new_store_starts_with_an_empty_version_1_inventory(self):
+        # ADR-0018. Until then init wrote version 0, as ADR-0015 left it.
         import store
         with tempfile.TemporaryDirectory() as tmp:
-            folder = Path(tmp) / "store"
-            store.init(folder)
-            written = json.loads((folder / "inventory.json").read_text(encoding="utf-8"))
-        self.assertEqual(written, {"schema_version": 0, "items": []})
+            path = Path(tmp) / "store" / "inventory.json"
+            store.init(path.parent)
+            written = json.loads(path.read_text(encoding="utf-8"))
+            problems = validate.check_inventory(path, set())
+        self.assertEqual(written, {"schema_version": 1, "owner": None, "note": None,
+                                   "items": None})
+        self.assertEqual(problems, [])
 
 
 if __name__ == "__main__":
