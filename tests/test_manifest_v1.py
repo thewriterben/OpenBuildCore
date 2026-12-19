@@ -658,11 +658,15 @@ class BomNeedTests(_Case):
                          {line.get("part_id") for line in document["requires"]})
         self.assertAccepted(self.check(document))
 
-    def test_an_optional_line_named_in_requires_is_accepted(self):
-        # ADR-0009: if requires names it, it is a need; nothing here objects.
+    def test_an_optional_line_named_in_requires_is_refused_by_its_count(self):
+        # ADR-0009: if requires names it, it is a need. This rule accepts it,
+        # but ADR-0022 counts only lines that are not optional, so a need met
+        # by nothing but an optional line is refused there.
         document = fixture()
         document["requires"].append({"part_id": document["bom"][3]["part_id"], "qty": 1})
-        self.assertAccepted(self.check(document))
+        errors = self.check(document)
+        self.assertRefused(errors, ": requires[4]: ", "asks for 1", "hold 0")
+        self.assertEqual(len(errors), 1, errors)
 
     def test_a_capability_the_part_provides_names_the_line(self):
         # requires asks for any part that reads a sensor; U2's part is one.
@@ -678,11 +682,13 @@ class BomNeedTests(_Case):
 
     def test_an_alternate_in_requires_does_not_name_the_line(self):
         # requires naming U2's alternate is a need for the alternate; U2's own
-        # part is then a line no need covers.
+        # part is then a line no need covers, and the alternate has no line of
+        # its own (ADR-0022).
         alternate = fixture()["bom"][1]["alternates"][0]
         errors = self.check(changed((("requires", 1, "part_id"), alternate)))
         self.assertRefused(errors, ": bom[1]: ", '"U2"')
-        self.assertEqual(len(errors), 1, errors)
+        self.assertRefused(errors, ": requires[1]: ", "the bom has no line for it")
+        self.assertEqual(len(errors), 2, errors)
 
     def test_an_unknown_part_is_reported_once(self):
         # Its own error says it is not in the registry; this rule adds nothing.
@@ -704,6 +710,109 @@ class BomNeedTests(_Case):
         path.write_text(json.dumps(fixture()), encoding="utf-8")
         with self.assertRaises(ValueError):
             validate.check_project(path, IDS, CAPS)
+
+
+class BomCountTests(_Case):
+    """A part requires names has bom lines holding the count it asks (ADR-0022).
+
+    The fixture asks for one each of U1, U2 and W1's parts, each on one line
+    of qty 1 that is not optional; U3, the display, is optional and not asked for.
+    """
+
+    def test_equal_counts_are_accepted(self):
+        self.assertAccepted(self.check(fixture()))
+
+    def test_a_bom_holding_more_than_requires_asks_is_refused(self):
+        errors = self.check(changed((("bom", 2, "qty"), 2)))
+        self.assertRefused(errors, ": requires[2]: ", '"electronic/placeholder-four-way-lead"',
+                           "asks for 1", "hold 2")
+        self.assertEqual(len(errors), 1, errors)
+
+    def test_a_bom_holding_fewer_than_requires_asks_is_refused(self):
+        errors = self.check(changed((("requires", 2, "qty"), 3)))
+        self.assertRefused(errors, ": requires[2]: ", "asks for 3", "hold 1")
+        self.assertEqual(len(errors), 1, errors)
+
+    def test_a_spare_on_an_optional_line_is_accepted(self):
+        document = fixture()
+        document["bom"].append({**document["bom"][2], "ref": "W9", "role": "spare-lead",
+                                "optional": True})
+        self.assertAccepted(self.check(document))
+
+    def test_lines_and_requirements_of_one_part_are_summed(self):
+        document = fixture()
+        document["bom"].append({**document["bom"][2], "ref": "W9", "role": "second-lead"})
+        with self.subTest("two lines against one requirement of 2"):
+            document["requires"][2]["qty"] = 2
+            self.assertAccepted(self.check(document))
+        with self.subTest("two lines against two requirements of 1"):
+            document["requires"][2]["qty"] = 1
+            document["requires"].append({"part_id": document["bom"][2]["part_id"], "qty": 1})
+            self.assertAccepted(self.check(document))
+        with self.subTest("the report names the first requirement"):
+            document["requires"][-1]["qty"] = 2
+            errors = self.check(document)
+            self.assertRefused(errors, ": requires[2]: ", "asks for 3", "hold 2")
+            self.assertEqual(len(errors), 1, errors)
+
+    def test_a_requirement_without_qty_counts_one(self):
+        self.assertAccepted(self.check(changed((("requires", 2, "qty"), DELETE))))
+        errors = self.check(changed((("requires", 2, "qty"), DELETE), (("bom", 2, "qty"), 2)))
+        self.assertRefused(errors, ": requires[2]: ", "asks for 1", "hold 2")
+
+    def test_a_part_requires_names_with_no_line_is_refused(self):
+        document = fixture()
+        document["requires"].append({"part_id": document["bom"][1]["alternates"][0], "qty": 1})
+        errors = self.check(document)
+        self.assertRefused(errors, ": requires[4]: ", "the bom has no line for it")
+        self.assertEqual(len(errors), 1, errors)
+
+    def test_a_capability_requirement_is_not_counted(self):
+        self.assertAccepted(self.check(changed((("requires", 1), {"capability": "sensor_read",
+                                                                  "qty": 5}))))
+
+    def test_a_manifest_without_a_bom_is_not_compared(self):
+        for value in (None, []):
+            with self.subTest(bom=value):
+                document = fixture()
+                document["bom"] = value
+                errors = self.check(document)
+                self.assertFalse([e for e in errors
+                                  if "the bom has no line" in e or "asks for" in e], errors)
+
+    def test_a_bom_line_that_is_not_an_object_stops_the_comparison(self):
+        # Without it the other lines would be compared, and W1's need would read 0.
+        errors = self.check(changed((("bom", 2), "W1")))
+        self.assertFalse([e for e in errors
+                          if "the bom has no line" in e or "asks for" in e], errors)
+
+    def test_a_malformed_optional_is_refused_once(self):
+        for value in (DELETE, None, "no"):
+            with self.subTest(value=value):
+                errors = self.check(changed((("bom", 2, "optional"), value)))
+                self.assertRefused(errors, ": bom[2]")
+                self.assertEqual(len(errors), 1, errors)
+
+    def test_a_part_requirement_with_another_kind_s_field_is_refused_once(self):
+        # requirement_rules refuses it; the count (3 against 1) is not compared.
+        for key, value in (("capability", "sensor_read"), ("make", "x"),
+                           ("size_mm", {"x": 1, "y": 1, "z": 1}), ("material", "pla"),
+                           ("min_feature_mm", 1)):
+            with self.subTest(key=key):
+                errors = self.check(changed((("requires", 2, "qty"), 3),
+                                            (("requires", 2, key), value)))
+                self.assertRefused(errors, ": requires[2]: ")
+                self.assertFalse([e for e in errors if "asks for" in e], errors)
+
+    def test_a_malformed_count_is_refused_once_without_a_crash(self):
+        for path, value in ((("bom", 2, "qty"), True), (("bom", 2, "qty"), 0),
+                            (("requires", 2, "qty"), True), (("requires", 2, "qty"), "1"),
+                            (("requires", 2, "qty"), 0)):
+            with self.subTest(path=path, value=value):
+                errors = self.check(changed((path, value)))
+                where = ".".join([path[0] + f"[{path[1]}]", path[2]])
+                self.assertRefused(errors, f": {where}: ")
+                self.assertEqual(len(errors), 1, errors)
 
 
 class SchemaTests(unittest.TestCase):
