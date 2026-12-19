@@ -765,3 +765,33 @@ Not in this change: a board's alternates, since a board's record lists no pins (
 - **A pin map written into the bom line.** The manifest author would write by hand what the records already say, and a written map can disagree with the records with nothing to notice.
 - **Refuse a manifest with an unmapped pin.** An alternate with a pin no function matches would make a manifest wrong that is right for its own part.
 - **Pick one of several candidates,** for example the pin with the most functions in common. On a module with separate I2C and SPI data pins it would pick for a bus the wiring does not name.
+
+## ADR-0025 — A bom line's part is swapped for one of its alternates by a command that prints the swapped manifest and writes nothing
+
+**Date:** 2026-12-19
+**Status:** accepted. `scripts/swap_part.py` is new; nothing else changes what it reads or writes.
+
+**Context.** ADR-0024 reports where each wired pin of a bom line goes on each of its alternates, and nothing acted on it: a person who buys the alternate has a manifest that names the other part, its pins and its count. env-monitor-modules lists the SparkFun BME280 as an alternate of its Adafruit one, and its wiring names the Adafruit's `VIN`, `GND`, `SDI` and `SCK`.
+
+**Decision.**
+
+- **One command, printing, writing nothing.** `python scripts/swap_part.py <project-id> REF ALTERNATE` (or `--manifest FILE REF ALTERNATE`) prints the swapped manifest as JSON on stdout and exits 0. It writes no file: to keep the result, redirect it. `swap_part.swap(project, ref, alternate, functions)` is the swap on a manifest already read, and returns a new one; the one it was given is not changed.
+- **The old part goes into the line's alternates (Benji's choice),** at the place the alternate held, so swapping back with the same command gives the manifest it started from.
+- **The line's distributor hints are dropped (Benji's choice).** They said where the old part was seen for sale, and the alternate has none recorded. `distributor_hints` becomes `null`; `qty`, `role` and `optional` are kept.
+- **Each wire end on the line moves to its mapped pin,** by `validate.alternate_pin_map` (ADR-0024). An end `REF.PIN`, on either side of a wire, becomes `REF.<the alternate's pin>`. An end on another ref is left alone, `U20` included when the ref is `U2`.
+- **The swap is refused when any wired pin does not map (Benji's choice):** a pin with no candidate, several, a clash, or `not compared`. Every such pin is listed, with the candidates of a pin that has several, and nothing is printed. It is also refused, with every reason listed, when the manifest is not version 1, does not pass the validator, has no line with that ref, the line lists no alternates, or the part is not one of them.
+- **The count moves with the part (ADR-0022).** When the line is not optional, its `qty` is taken from `requires` entries naming the old part, in order, a missing `qty` counting 1. An entry taken in full is removed, except that the first one is renamed to the alternate, keeping its other fields, when `requires` has no entry for the alternate; one taken in part keeps the rest of its count. When `requires` already names the alternate, that entry's `qty` grows by the line's. When it does not, the entry made for the alternate also counts the alternate's other lines that are not optional, which until then could be named only by a capability. A line that is optional leaves `requires` as it is, and so does a requirement by capability.
+- **The result is checked as the input was.** `validate.check_project` gains a keyword-only `text`, checked in place of the file's contents under the file's name; `swap_part` checks the manifest before the swap and the printed text after it, and refuses either one the validator does not accept. The output is `json.dumps` with an indent of 2, ASCII only.
+
+**Consequences.** `python scripts/swap_part.py env-monitor-modules U2 electronic/sparkfun-15440-bme280-qwiic` prints a manifest whose U2 is the SparkFun BME280, with the Adafruit one as its alternate and no hints, whose wires end at `U2.3V3`, `U2.GND`, `U2.SDA` and `U2.SCL`, and whose `requires` asks for one SparkFun BME280 in the Adafruit's place. Saved as `env-monitor-modules.json`, since a manifest's id is its file name, it passes the validator, and swapping it back gives the shipped manifest with U2's hints `null`. `tests/test_swap_part.py` holds each rule, each refusal and the command's exit codes (0 printed, 1 refused, 2 a usage error: an unknown project id or a file that cannot be read).
+
+`plan_build --manifest` declines the printed file as it declines any manifest from outside the catalogue with no `policy_categories` (ADR-0014): the swap writes no declaration for it. Previewing a swapped catalogue project is the next change (Benji's choice).
+
+Not in this change: steps and other free text that name the part, which are not rewritten (the shipped steps name refs, not parts); a quantity ratio between a part and its alternate; `provenance.derived_from`; a board's alternates, since a board's record lists no pins (ADR-0023); `plan_build` or the MCP server offering the swap.
+
+**Alternatives rejected.**
+
+- **Drop the old part.** Swapping back would need the person to know which part it was.
+- **Keep the hints.** They would name a seller and a date for a part the line no longer names.
+- **Write the file in place.** A catalogue manifest is reviewed by pull request, and a command that rewrites it would bypass that; a printed file can be read before it is kept.
+- **Leave unmapped ends as they are,** with a warning. The manifest would name pins the alternate does not have, which the validator refuses (ADR-0023), so the result would be printed and then fail.
