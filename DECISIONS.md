@@ -795,3 +795,25 @@ Not in this change: steps and other free text that name the part, which are not 
 - **Keep the hints.** They would name a seller and a date for a part the line no longer names.
 - **Write the file in place.** A catalogue manifest is reviewed by pull request, and a command that rewrites it would bypass that; a printed file can be read before it is kept.
 - **Leave unmapped ends as they are,** with a warning. The manifest would name pins the alternate does not have, which the validator refuses (ADR-0023), so the result would be printed and then fail.
+
+## ADR-0026 — plan-build previews a catalogue project with one part swapped, as the catalogue's, and says so
+
+**Date:** 2026-12-19
+**Status:** accepted. `scripts/plan_build.py` gains `--swap` and `preview_swapped()`. This amends ADR-0014 item 5: a preview is also declined when the swap asked for is refused (`swap-refused`), and a preview or decline that asked for a swap carries a `swap` block.
+
+**Context.** ADR-0025 prints a swapped manifest and writes nothing, and `plan_build --manifest` declines that file, since it declares no `policy_categories` and a file from outside the catalogue is not believed when it says `trust: catalogue` (ADR-0014 item 6). So a person who could buy the alternate had no preview of the build with it. `swap_part.swap` changes only the line's part, its alternates and hints, the wire ends on the line and, for a line that is not optional, the counts in `requires`: what the project declares, its steps, hazards, tools and skills are the shipped ones.
+
+**Decision.**
+
+- **One swap, by id.** `python scripts/plan_build.py <project-id> --swap REF=ALTERNATE --as-of ... --max-age-days ...` previews the catalogue project with bom line REF's part swapped for ALTERNATE, as `swap_part.swap_text` swaps it. Nothing is written: the swapped text is passed to the validator and the preview as text, under the catalogue file's name (`preview_file` gains a keyword-only `text`, as `check_project` did in ADR-0025). `--swap` with `--manifest` is a usage error (exit 2): a file from elsewhere is swapped with `swap_part.py` and previewed as any file from elsewhere is, which is declined until it declares `policy_categories`. So is a `--swap` that is not `REF=ALTERNATE`.
+- **The swapped manifest is still the catalogue's (Benji's choice),** so it declares `none` as the shipped one does (ADR-0014 item 6), and `from_catalogue` is set only for a file `catalogue_manifest` found. The preview says what that rests on: a `swap` block with `ref`, `from` (the line's part before the swap), `to` and `basis`, which says the alternate is one the catalogue lists but the build with it has not been reviewed, and that the declaration, steps, hazards, tools and skills shown are the ones written for the project as shipped. The text view prints it under the title.
+- **A refused swap is a declined preview, exit 1 (Benji's choice),** with code `swap-refused` and swap_part's reasons as its `errors`, as `manifest-invalid` carries the validator's. Nothing of the build is read, so the refusal block is the one `manifest-invalid` gives, and a list that cannot be read is reported as well. The `swap` block is there with `from` and `basis` null.
+- **What the preview shows changes only where the swap does.** The advisor counts a line's alternates as meeting its need (ADR-0024's context), and the swap keeps the line's part and alternates as one set, so, when no other line names either part, a held part of that set meets the need before and after. The requirement is named by the alternate, and its to-buy line has no source recorded, since ADR-0025 drops the line's distributor hints.
+
+**Consequences.** `python scripts/plan_build.py env-monitor-modules --swap U2=electronic/sparkfun-15440-bme280-qwiic --as-of 2026-12-19 --max-age-days 90 --json`, against the shipped example inventory, gives a preview declared `none` by the catalogue whose only differences from the unswapped one are the `swap` block, `have_and_need`, where the BME280 requirement is the SparkFun one, and `to_buy`, where that line has no source recorded (2 of 4 lines with a source, where the unswapped preview has 3). `--swap U1=...` on the same project is declined: U1, a board, lists no alternates. The MCP tool `plan_build` does not take a swap; that is a later change (Benji's choice). `swap_part` imports `plan_build`, so `plan_build` imports `swap_part` inside `preview_swapped`.
+
+**Alternatives rejected.**
+
+- **Decline the swapped project as undeclared.** The swap changes no field a declaration covers, and the person would have to write a declaration for a project the catalogue already declared.
+- **Keep the declaration and say nothing.** The preview would read as a reviewed build when the build with the alternate has not been reviewed.
+- **Exit 2 for a refused swap.** Exit 2 is a request that could not be read; a refused swap is an answer about the project, with reasons, as a decline is.

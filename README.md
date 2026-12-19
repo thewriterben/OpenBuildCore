@@ -211,6 +211,14 @@ python scripts/swap_part.py env-monitor-modules U2 electronic/sparkfun-15440-bme
 
 prints the manifest with U2's part swapped for the alternate (ADR-0025). The old part takes the alternate's place among the line's alternates, the line's distributor hints are dropped, each wire end on U2 moves to the alternate's pin with a shared function (`SDI` to `SDA`), and, when the line is not optional, its count in `requires` moves with the part. A wired pin that does not map to exactly one pin refuses the swap, with every such pin listed. Nothing is written but what you redirect; keep the file named after the manifest's id, which the validator requires, and `plan_build --manifest` declines the printed file until it declares its own `policy_categories`.
 
+To preview the build with the alternate instead of keeping a file,
+
+```
+python scripts/plan_build.py env-monitor-modules --swap U2=electronic/sparkfun-15440-bme280-qwiic --as-of 2026-12-19 --max-age-days 90
+```
+
+previews the catalogue project swapped the same way, with nothing written (ADR-0026). It is still the catalogue's project, so it declares what the shipped one declares, and the preview says under its title that the steps, hazards, tools and skills are the ones written for the project as shipped. A swap that `swap_part.py` would refuse declines the preview, with its reasons.
+
 ### Your own records, in one folder
 
 Everything above read `example/`, and said so on stderr: `note: reading example data, not a user's store`. Your own machines and inventory live in a **store**: one folder, named by the environment variable `OBC_STORE` (ADR-0013).

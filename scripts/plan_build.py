@@ -4,6 +4,7 @@
     python scripts/plan_build.py <project-id> --as-of YYYY-MM-DD --max-age-days N
     python scripts/plan_build.py --manifest FILE --as-of YYYY-MM-DD --max-age-days N
         [--spec FILE] [--inventory F] [--machines F] [--parts DIR] [--json]
+    python scripts/plan_build.py <project-id> --swap REF=ALTERNATE --as-of ... (as above)
 
 The preview joins what this repository already answers: what the build needs
 and what is on hand (advisor.py), what must be bought and where its author last
@@ -26,7 +27,14 @@ the result, when
 * the manifest does not pass the validator;
 * the project declares a category the list refuses network-wide;
 * the project declares an id that is neither on the list nor `none`;
-* nobody declared anything and the project is not from the catalogue.
+* nobody declared anything and the project is not from the catalogue;
+* a swap was asked for and swap_part refused it.
+
+`--swap REF=ALTERNATE` previews a catalogue project with one bom line's part
+replaced by one of its alternates, as swap_part.py prints it (ADR-0026). The
+swapped manifest is still the catalogue's, so what it declares, its steps and
+its hazards are the ones written for the project as shipped; the preview says
+so in its `swap` block. Nothing is written.
 """
 from __future__ import annotations
 
@@ -370,11 +378,29 @@ def preview(project: dict, owned: dict, registry: dict, machines: list | None,
     }
 
 
+def _not_read(project_id: str, spec_path: Path, decline: dict) -> dict:
+    """A preview declined before the manifest was read as a build: decline, and
+    a list that cannot be read too, with the list's block as far as it was read."""
+    refusal_list, declines = _read_list(spec_path)
+    declines.append(decline)
+    refusal = {"list": None if refusal_list is None else {
+        "path": refusal_list["path"], "sha256": refusal_list["sha256"],
+        "hash_basis": refusal_list["hash_basis"],
+        "categories_listed": len(refusal_list["categories"]),
+    }, "declared": None, "declared_by": None,
+        "basis": "the manifest was not read", "categories": None}
+    return _declined(project_id, None, refusal, declines)
+
+
 def preview_file(manifest_path: Path, owned: dict, registry: dict, machines: list | None,
                  spec_path: Path, *, as_of: str, max_age_days: int,
                  from_catalogue: bool = False, estimated: dict | None = None,
-                 probably_have: dict | None = None) -> dict:
-    """Validate a manifest file, then preview it. An invalid manifest is declined."""
+                 probably_have: dict | None = None, text: str | None = None) -> dict:
+    """Validate a manifest file, then preview it. An invalid manifest is declined.
+
+    When text is given it is the manifest, read as if it were the file's
+    contents and under the file's name; the file is not read (ADR-0026).
+    """
     manifest_path = Path(manifest_path)
     provides = {part: frozenset(advisor.capabilities_of(entry))
                 for part, entry in registry.items()}
@@ -382,23 +408,15 @@ def preview_file(manifest_path: Path, owned: dict, registry: dict, machines: lis
     pins = {part: names for part, entry in registry.items()
             if (names := validate.pins_of(entry)) is not None}
     errors = validate.check_project(manifest_path, set(registry), capabilities, provides,
-                                    pins)
+                                    pins, text=text)
     if errors:
-        refusal_list, declines = _read_list(spec_path)
-        declines.append({
+        return _not_read(manifest_path.stem, spec_path, {
             "code": "manifest-invalid",
             "reason": (f"{manifest_path.name} does not pass the manifest validator, so "
                        "nothing in it is read as a build"),
             "errors": errors,
         })
-        refusal = {"list": None if refusal_list is None else {
-            "path": refusal_list["path"], "sha256": refusal_list["sha256"],
-            "hash_basis": refusal_list["hash_basis"],
-            "categories_listed": len(refusal_list["categories"]),
-        }, "declared": None, "declared_by": None,
-            "basis": "the manifest was not read", "categories": None}
-        return _declined(manifest_path.stem, None, refusal, declines)
-    project = json.loads(manifest_path.read_text(encoding="utf-8"))
+    project = json.loads(manifest_path.read_text(encoding="utf-8") if text is None else text)
     return preview(project, owned, registry, machines, spec_path, as_of=as_of,
                    max_age_days=max_age_days, from_catalogue=from_catalogue,
                    estimated=estimated, probably_have=probably_have)
@@ -420,9 +438,63 @@ def catalogue_manifest(project_id: str) -> Path:
     return path
 
 
+SWAP_BASIS = ("the alternate is one the catalogue lists, but the build with it has not "
+              "been reviewed: what it declares, its steps, hazards, tools and skills are "
+              "the ones written for the project as shipped (ADR-0026)")
+
+
+def preview_swapped(project_id: str, ref: str, alternate: str, parts_dir: Path,
+                    owned: dict, registry: dict, machines: list | None, spec_path: Path, *,
+                    as_of: str, max_age_days: int, estimated: dict | None = None,
+                    probably_have: dict | None = None) -> dict:
+    """The preview of a catalogue project with bom line ref's part swapped for alternate.
+
+    The manifest is the one catalogue_manifest finds, swapped as swap_part.py
+    swaps it and never written; it is previewed as the catalogue's (ADR-0026).
+    The result carries a `swap` block: ref, from, to and basis. A refused swap
+    is a declined preview (`swap-refused`, with swap_part's reasons), whose
+    block has from and basis null. Raises
+    ValueError for an id the catalogue does not hold. registry is what
+    advisor.load_registry(parts_dir) gives: the swap is checked against
+    parts_dir and the preview against registry, so the two must agree.
+    """
+    import swap_part  # here, not above: swap_part imports this module
+
+    path = catalogue_manifest(project_id)
+    swap = {"ref": ref, "from": None, "to": alternate, "basis": None}
+    original = path.read_text(encoding="utf-8")
+    try:
+        text = swap_part.swap_text(path, original, ref, alternate, parts_dir)
+    except swap_part.SwapRefused as refused:
+        result = _not_read(project_id, spec_path, {
+            "code": "swap-refused",
+            "reason": (f"{validate._shown(ref)} cannot be swapped for "
+                       f"{validate._shown(alternate)}, so nothing is previewed"),
+            "errors": refused.reasons,
+        })
+    else:
+        swap["from"] = next(line["part_id"] for line in json.loads(original)["bom"]
+                            if line["ref"] == ref)
+        swap["basis"] = SWAP_BASIS
+        result = preview_file(path, owned, registry, machines, spec_path, as_of=as_of,
+                              max_age_days=max_age_days, from_catalogue=True,
+                              estimated=estimated, probably_have=probably_have, text=text)
+    result["swap"] = swap
+    return result
+
+
 def render(result: dict) -> str:
     """The preview as text a person reads. `--json` gives the data itself."""
     out = [f"{result['project']}: {result['name'] or '(not read)'}"]
+    swap = result.get("swap")
+    if swap:
+        if swap["from"]:
+            out.append(f"  swapped: {swap['ref']} {swap['from']} -> {swap['to']}")
+            out.append(f"    {swap['basis']}")
+        else:
+            # As typed, so quoted as the validator quotes a value: ASCII and short.
+            out.append(f"  swap asked: {validate._shown(swap['ref'])} -> "
+                       f"{validate._shown(swap['to'])}")
     spec = result["refusal"]["list"]
     out.append("  refusal list: " + (f"{spec['path']}  sha256 {spec['sha256']}" if spec
                                      else "NOT READ"))
@@ -500,12 +572,26 @@ def main() -> int:
                         help="the date sourcing hints are aged against; stated, never the clock")
     parser.add_argument("--max-age-days", required=True, type=int, metavar="N",
                         help="a hint checked more than N days before --as-of is flagged")
+    parser.add_argument("--swap", default=None, metavar="REF=ALTERNATE",
+                        help="preview a catalogue project with bom line REF's part swapped "
+                             "for ALTERNATE, one of its alternates (ADR-0026)")
     parser.add_argument("--json", action="store_true", help="the preview as data")
     args = parser.parse_args()
 
     if (args.project is None) == (args.manifest is None):
         print("give a project id or --manifest FILE, one of the two", file=sys.stderr)
         return 2
+    if args.swap is not None:
+        ref, _, alternate = args.swap.partition("=")
+        if not ref or not alternate or "=" in alternate:
+            print("--swap takes REF=ALTERNATE, such as U2=electronic/..., not "
+                  f"{validate._shown(args.swap)}",
+                  file=sys.stderr)
+            return 2
+        if args.manifest is not None:
+            print("--swap takes a project id, not --manifest: swap a file with "
+                  "swap_part.py and preview what it prints", file=sys.stderr)
+            return 2
     if args.manifest is not None:
         manifest_path, from_catalogue = args.manifest, False
     else:
@@ -533,10 +619,15 @@ def main() -> int:
         return 2
     machines = (machines_lib.load_machines(machines_source.path)
                 if machines_source.path.exists() else None)
+    dated = {"as_of": args.as_of, "max_age_days": args.max_age_days,
+             **advisor.matcher_inputs(held)}
     try:
-        result = preview_file(manifest_path, held["owned"], registry, machines, args.spec,
-                              as_of=args.as_of, max_age_days=args.max_age_days,
-                              from_catalogue=from_catalogue, **advisor.matcher_inputs(held))
+        if args.swap is not None:
+            result = preview_swapped(args.project, ref, alternate, args.parts, held["owned"],
+                                     registry, machines, args.spec, **dated)
+        else:
+            result = preview_file(manifest_path, held["owned"], registry, machines, args.spec,
+                                  from_catalogue=from_catalogue, **dated)
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 2
