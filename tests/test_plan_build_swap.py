@@ -10,6 +10,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -31,6 +32,10 @@ SPARKFUN = "electronic/sparkfun-15440-bme280-qwiic"
 # Where each wired pin of U2 goes on the alternate, as OpenPartsCore's records map it.
 PINS = [{"pin": "VIN", "to": "3V3", "net": "3V3"}, {"pin": "GND", "to": "GND", "net": "GND"},
         {"pin": "SDI", "to": "SDA", "net": "SDA1"}, {"pin": "SCK", "to": "SCL", "net": "SCL1"}]
+# The shipped steps whose parts name U2, and the one that names U3 (ADR-0029).
+STEPS = [1, 3, 4]
+OLED_ADAFRUIT = "electronic/adafruit-326-oled-128x64-stemma-qt"
+OLED_SPARKFUN = "electronic/sparkfun-23453-oled-128x64-qwiic"
 
 
 def requirements(result: dict) -> list:
@@ -62,7 +67,8 @@ class SwappedPreviewTests(SiblingsTestCase):
         self.assertEqual(result["refusal"]["declared_by"], "catalogue")
         self.assertEqual(result["refusal"]["declared"], ["none"])
         self.assertEqual(result["swap"], {"ref": "U2", "from": ADAFRUIT, "to": SPARKFUN,
-                                          "basis": plan_build.SWAP_BASIS, "pins": PINS})
+                                          "basis": plan_build.SWAP_BASIS, "pins": PINS,
+                                          "steps": STEPS})
         for key in BUILD_KEYS:
             self.assertIn(key, result)
 
@@ -115,6 +121,40 @@ class SwappedPreviewTests(SiblingsTestCase):
         unwired["swap"]["pins"] = []
         self.assertIn("    U2 pins: none wired\n", plan_build.render(unwired))
 
+    def test_the_text_names_the_steps_to_re_read(self):
+        text = plan_build.render(self.swapped())
+        self.assertIn(f"    U2 pins: VIN -> 3V3, GND -> GND, SDI -> SDA, SCK -> SCL\n"
+                      f"    steps naming U2, written for {ADAFRUIT}: 1, 3, 4\n", text)
+        oled = plan_build.render(self.swapped(ref="U3", alternate=OLED_SPARKFUN))
+        self.assertIn(f"    steps naming U3, written for {OLED_ADAFRUIT}: 4\n", oled)
+        self.assertNotIn("steps naming", plan_build.render(self.swapped(ref="U1")))
+
+    def test_the_steps_to_re_read_are_the_ones_whose_parts_name_the_line(self):
+        shipped = json.loads(plan_build.catalogue_manifest(PROJECT).read_text(encoding="utf-8"))
+        for ref, alternate, expected in (("U2", SPARKFUN, STEPS), ("U3", OLED_SPARKFUN, [4])):
+            with self.subTest(ref):
+                self.assertEqual([step["n"] for step in shipped["steps"]
+                                  if ref in step["parts"]], expected)
+                result = self.swapped(ref=ref, alternate=alternate)
+                self.assertEqual(result["swap"]["steps"], expected)
+                # Named, not rewritten: the steps' hazards, the steps a preview
+                # shows, are the shipped ones.
+                self.assertEqual(result["hazards"], self.unswapped()["hazards"])
+
+    def test_a_manifest_with_no_steps_has_none_to_re_read(self):
+        shipped = json.loads(plan_build.catalogue_manifest(PROJECT).read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as folder:
+            for steps in (None, [dict(shipped["steps"][1], n=1)]):
+                with self.subTest(steps=steps):
+                    (Path(folder) / f"{PROJECT}.json").write_text(
+                        json.dumps(dict(shipped, steps=steps)), encoding="utf-8")
+                    with mock.patch.object(plan_build, "CATALOGUE", Path(folder)):
+                        result = self.swapped()
+                    self.assertEqual(result["status"], "preview", result.get("declined"))
+                    self.assertEqual(result["swap"]["steps"], [])
+                    self.assertIn(f"    steps naming U2, written for {ADAFRUIT}: none\n",
+                                  plan_build.render(result))
+
     def test_holding_the_shipped_part_still_meets_the_swapped_need(self):
         owned = {ADAFRUIT: 1}
         swapped, shipped = self.swapped(owned=owned), self.unswapped(owned=owned)
@@ -130,7 +170,7 @@ class SwappedPreviewTests(SiblingsTestCase):
         self.assertEqual(result["declined"][0]["errors"],
                          self.refusal_reasons("U1", SPARKFUN))
         self.assertEqual(result["swap"], {"ref": "U1", "from": None, "to": SPARKFUN,
-                                          "basis": None, "pins": None})
+                                          "basis": None, "pins": None, "steps": None})
         self.assertIsNone(result["name"])
         self.assertEqual(result["refusal"]["list"]["sha256"], self.listed["sha256"])
         for key in BUILD_KEYS:

@@ -861,3 +861,26 @@ Not in this change: steps and other free text that name the part, which are not 
 - **Wiring on a swapped preview only.** The ends no record backs matter as much before a swap as after it, and a block that is sometimes absent is one more case for a caller to tell apart.
 - **Each moved end's old pin on the wiring block itself.** It repeats `pins` once per wire, and a wire end would carry a name that is not in the manifest it came from.
 - **An empty list for a manifest with no wiring.** It says the build connects nothing, which neither a version 0 manifest nor a null field records.
+
+## ADR-0029 — a swapped preview names the steps to re-read
+
+**Date:** 2026-12-19
+**Status:** accepted. A swapped preview's `swap` block gains `steps`. Steps are still not rewritten, as ADR-0025 left them; ADR-0025's and ADR-0026's text is left as it was.
+
+**Context.** A swap rewrites a bom line's part, the requirement that names it and the wire ends on it (ADR-0025), but not the steps: a step names refs, not parts, so it stays valid, and its text is free text written for the part the project shipped with. The `env-monitor-modules` steps say where the lead goes on "the sensor breakout" and which of its sockets is free; that is true of the Adafruit board and has not been checked against the SparkFun one. A swapped preview said only, in its basis, that the steps are the ones written for the project as shipped (ADR-0026), not which of them name the swapped line.
+
+**Decision.**
+
+- **The `swap` block lists the steps whose `parts` name the swapped ref** (`steps`, their numbers in order): their text was written for the old part, so they are the ones to re-read. Nothing is rewritten and nothing is judged; a step is listed because its `parts` name the ref, not because of what its text says.
+- **In the swap block only (Benji's choice).** `scripts/swap_part.py` writes the manifest and says what it changed, as before; it does not list steps.
+- **A manifest with no steps, or none naming the ref, gives an empty list,** printed as "none": there is no step to re-read. A refused swap's `steps` is null, as its `from`, `basis` and `pins` are.
+- **The text view prints the list under the pins,** naming the part the steps were written for. The preview shows only the steps that carry a hazard, so the numbers are those of the manifest's steps.
+- **The MCP tool `plan_build` returns the same,** since its answer is the script's `--json` answer plus `data_source`. Still ten tools.
+
+**Consequences.** Swapping U2 of the shipped `env-monitor-modules` for the SparkFun BME280 lists steps 1, 3 and 4; swapping U3 for the SparkFun OLED lists step 4. None of those steps carries a hazard, so the preview does not show their text. A step whose text speaks of the part but whose `parts` do not name its ref is not listed.
+
+**Alternatives rejected.**
+
+- **Rewriting the step text for the alternate.** Nothing in a part record says what a step should say about it, and a rewritten step would read as reviewed when it has not been.
+- **Listing the steps in `swap_part.py`'s output as well.** Benji chose the preview only; the swap's own output says what it changed in the file, and the steps are not changed.
+- **Matching the ref or the part's name in the step text.** Free text names a part in words ("the sensor breakout"), not by ref, so a match would miss steps and catch others by chance; `parts` is the field the validator holds to the bom's refs.

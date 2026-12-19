@@ -375,13 +375,15 @@ def plan_build(project_id: str, as_of: str, max_age_days: int, swap: str = "") -
     project previewed with bom line REF's part swapped for one of the
     alternates that line lists, as `scripts/plan_build.py --swap` previews it
     (ADR-0026). Nothing is written. The answer then carries a `swap` block:
-    `ref`, `from`, `to`, `basis` and `pins`, where each wired pin of the
-    line's part went on the alternate (ADR-0028); the `wiring` is the swapped
-    manifest's. `basis` says that the build with the
+    `ref`, `from`, `to`, `basis`, `pins`, where each wired pin of the
+    line's part went on the alternate (ADR-0028), and `steps`, the numbers of
+    the steps whose parts name REF, written for the old part and to re-read
+    (ADR-0029); the `wiring` is the swapped manifest's. `basis` says that the
+    build with the
     alternate has not been reviewed: what the project declares, its steps,
     hazards, tools and skills are the ones written for the part it shipped
     with. A swap the project does not allow is declined (`swap-refused`, the
-    reasons in `errors`), with `from`, `basis` and `pins` null. A `swap` that is not
+    reasons in `errors`), with `from`, `basis`, `pins` and `steps` null. A `swap` that is not
     REF=ALTERNATE is an error, not a decline; empty, or null, is no swap.
 
     This writes nothing and reaches no network. A preview carries
