@@ -308,6 +308,60 @@ With `--confirm`, the undo writes the kept copy back by the same route, byte for
 
 A refused apply or undo exits 1 and leaves the inventory as it was; what it made on the way is removed again, and anything that cannot be removed is named first. Exit 2 means the settings name no store to write in, or that the inventory was replaced and the record, or the undo's mark, could not be written; the message says what the inventory now is and what to write or move. The latest folder in `applied/` without its record, anything in `applied/` that is not a numbered folder an apply made, and an `inventory.json.new` left by a run that stopped each stop every apply and every confirmed undo until a person has looked. There is no MCP tool for this: a person runs an apply at the command line.
 
+### Typing what changed
+
+After counting a drawer or using parts up, a person writes down what changed, one change to a line, and `scripts/make_proposal.py` makes the proposal from it, so nobody writes the JSON by hand (ADR-0019). `example/inventory-lines.txt` holds three such lines, against `example/inventory.v1.json`:
+
+```
+add    | electronic/sht31 | 2 | | drawer 3 | two breakouts, still sealed
+count  | r-0603-bin | 82
+remove | raspberry-pi-4 | lent out
+```
+
+```
+python scripts/make_proposal.py example/inventory-lines.txt --inventory example/inventory.v1.json --made-at 2026-12-18T15:00:00Z --made-by example --out typed.json
+```
+
+```
+Wrote proposal typed-97d03969fc6a to typed.json: 1 to add, 1 to change, 1 to remove.
+Nothing in the store was written. To see what the proposal would do, preview it:
+  python scripts/proposal.py typed.json --inventory example/inventory.v1.json
+```
+
+```
+Proposal typed-97d03969fc6a, made 2026-12-18T15:00:00Z by example
+Over inventory.v1.json (sha256 87e26f0adf7a): 7 line(s) now, 7 after
+1 to add, 1 to change, 1 to remove
+
+add sht31-1
+  why: Counted by hand: 2.
+  electronic/sht31, 2 (counted-by-user), confirmed_by_user, at drawer 3
+  note: two breakouts, still sealed
+
+change r-0603-bin
+  why: Counted by hand: 82.
+  quantity: {"count": 100, "method": "weighed"}
+            becomes {"count": 82, "method": "counted-by-user"}
+  history: null
+           becomes [{"at": "2026-12-18T15:00:00Z", "what": "Counted by hand: 82."}]
+
+remove raspberry-pi-4
+  why: lent out
+  boards/raspberry-pi-4, 1 (counted-by-user), confirmed_by_user
+
+Held, before and after:
+  boards/raspberry-pi-4        owned 1 -> 0
+  electronic/r-0603            owned 100 -> 82
+  electronic/sht31             owned 0 -> 2
+
+This is a preview. Nothing was written. To apply it to the inventory in the store, confirm it by this proposal file's SHA-256:
+  python scripts/apply_proposal.py apply <proposal file> --confirm d7fd694e381e5e997f5a7c5143f61d5f09707748e16f7b71143e0739015b7dc7
+```
+
+`add | <part id> | <count> | <empty, or bin> | <location> | <note>` adds a line of a part in the parts registry: how many were counted, `bin` when they are loose in a container, where they are, and a note on the line. `count | <item_id> | <count> | <reason>` sets how many a held line holds; the count goes into the line's history at `--made-at`, and the rest of the line stays as it was. `remove | <item_id> | <reason>` takes a held line off. Fields are split at `|`; the fields after the count (for a remove, after the item_id) may be left empty or left off, and a line starting with `#` is a comment. A count is the whole number counted, in digits, from 1 to 1,000,000: an estimate such as `about 80` is refused, because version 1 has no count method for a person's estimate. Each line is a person's word, so a line added is `confirmed_by_user`, its count is `counted-by-user`, and it carries no evidence. An add of a part the inventory already holds at the same place is refused, with the `count` line to write instead: it is most likely a recount, and taken as an add it would double what is held. So is an add of a part that a line above adds at the same place; the two are written as one line. At another place an add is a line of its own. One proposal changes a line once and holds at most 200 changes.
+
+The time and the name are given on the command line, and the clock is never read. A new line's `item_id` is made from its part id and the first number free (`sht31-1` above), and the proposal's id from its content, so the same lines, inventory, time, name and `--note` make the same file, byte for byte. The maker writes `--out` and nothing else; that file must not be there yet, and must not be in a store: not in any folder, at any depth, that holds a store's marker, `store.json`, and not in the folder `OBC_STORE` names. If the folder it would be in, or a folder above that, cannot be looked at, the file is refused too, since that folder might be a store. A proposal reaches a store only through an apply. No hash is printed: the hash to apply with comes from the preview, after a person has read what the proposal would do. Exit 0 means the proposal was written. Exit 1 means it was refused, and a problem in a typed line names the line it is on. A refused run leaves no file, unless its write failed part way and the part written could not be removed; the message then names that file. Exit 2 means the inventory cannot be named.
+
 ## How it works
 
 - **Inventory** (`example/inventory.json`) is a list of `part_id` + `qty`. Every id must exist in [OpenPartsCore](https://github.com/thewriterben/OpenPartsCore) — inventory that can't be resolved is refused rather than half-understood.

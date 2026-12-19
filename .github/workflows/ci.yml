@@ -116,3 +116,21 @@ jobs:
             echo "plan-build gave a preview with no refusal list to read"
             exit 1
           fi
+
+      # A proposal made from typed lines and previewed, as the README shows.
+      # The maker writes only the file it is given, so that goes in the
+      # runner's temp folder. The second half is the refusal: a typed estimate
+      # is not a count, so the run exits 1, says why, and leaves no file.
+      - name: A proposal made from typed lines previews, and an estimate is refused
+        working-directory: OpenBuildCore
+        run: |
+          set -euo pipefail
+          python scripts/make_proposal.py example/inventory-lines.txt --inventory example/inventory.v1.json --made-at 2026-12-18T15:00:00Z --made-by example --out "$RUNNER_TEMP/typed.json"
+          python scripts/proposal.py "$RUNNER_TEMP/typed.json" --inventory example/inventory.v1.json
+          printf 'count | r-0603-bin | about 80\n' > "$RUNNER_TEMP/estimate.txt"
+          if python scripts/make_proposal.py "$RUNNER_TEMP/estimate.txt" --inventory example/inventory.v1.json --made-at 2026-12-18T15:00:00Z --made-by example --out "$RUNNER_TEMP/estimate.json" > "$RUNNER_TEMP/estimate.out"; then
+            echo "make_proposal took an estimate as a count"
+            exit 1
+          fi
+          grep -q "An estimate is not taken" "$RUNNER_TEMP/estimate.out"
+          test ! -e "$RUNNER_TEMP/estimate.json"
