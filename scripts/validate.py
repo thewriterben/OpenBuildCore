@@ -519,6 +519,10 @@ V1_RULES_BEYOND_SCHEMA = (
     "maker-part-number hint's value matches the part_number pattern.",
     "A bom line that is not optional is named in requires, by its part or by a "
     "capability its part provides (ADR-0021).",
+    "When bom is a list with lines, each part requires names by part_id has a bom "
+    "line (an alternate is not one), and the qty of its lines that are not optional "
+    "adds up to exactly the qty of its requirements, a missing qty counting 1; "
+    "nothing is compared while a bom line or such a requirement is malformed (ADR-0022).",
     "A printed part has exactly one of model and file, and params only with a model. "
     "A model is named by its OpenDesignCore id, name/version, and a name without a "
     "version is refused; the id is checked for shape only, not against OpenDesignCore "
@@ -630,6 +634,15 @@ def _listed(values) -> str:
 def _finite_number(value) -> bool:
     """A finite JSON number. A boolean is not a number here, though Python says it is."""
     return type(value) is int or (type(value) is float and math.isfinite(value))
+
+
+# What a requirement by part_id never has: the other kinds, and a made part's fields.
+_NOT_A_PART_FIELD = frozenset({"capability", "make", "size_mm", "material", "min_feature_mm"})
+
+
+def _is_count(value) -> bool:
+    """A whole count of at least one, as the "count" kind takes it; a boolean is not one."""
+    return type(value) is int and value >= 1
 
 
 def _as_list(value) -> list:
@@ -939,6 +952,7 @@ class _ManifestV1:
         self.requirement_rules(m)
         bom_parts, printed = self.part_rules(m)
         self.bom_need_rules(m)
+        self.bom_count_rules(m)
         self.wiring_rules(m, bom_parts, printed)
         self.step_rules(m, set(bom_parts) | printed)
         self.safety_rules(m)
@@ -1105,6 +1119,58 @@ class _ManifestV1:
                      "requires names neither the part nor a capability it provides, so the "
                      "have-and-need answer never counts it, never reports it short and never "
                      "buys it: name it in requires, or mark the line optional")
+
+    def bom_count_rules(self, m: dict) -> None:
+        """A part requires names has bom lines, and they hold the count it asks (ADR-0022).
+
+        The have-and-need answer counts what requires asks for (a missing qty
+        is 1, as the advisor reads it), and the bom says what the build takes.
+        So the lines that are not optional hold exactly that count: a spare
+        goes on an optional line that requires does not name, and an alternate
+        is not a line. Lines of one part are summed, and so are requirements,
+        and the two sums must be equal. Only a bom that is a list with lines is
+        compared, and nothing is compared when a bom line is not an object or
+        lacks a known part, a whole count of at least 1 or a true-or-false
+        optional, or when a requirement naming a known part has a qty that is
+        not such a count or a field only another kind has: that mistake's own
+        error stands alone.
+        """
+        lines = m.get("bom")
+        if not (isinstance(lines, list) and lines):
+            return  # null lists nothing; an empty array is refused as one already
+        listed, has_line = {}, set()
+        for line in lines:
+            if not isinstance(line, dict):
+                return
+            part, qty, optional = line.get("part_id"), line.get("qty"), line.get("optional")
+            if not (isinstance(part, str) and part in self.ids and _is_count(qty)
+                    and type(optional) is bool):
+                return  # refused elsewhere; counting around it would add a second error
+            has_line.add(part)
+            if optional is False:
+                listed[part] = listed.get(part, 0) + qty
+        asked, first = {}, {}
+        for index, requirement in enumerate(_as_list(m.get("requires"))):
+            if not isinstance(requirement, dict):
+                continue
+            part, qty = requirement.get("part_id"), requirement.get("qty", 1)
+            if not (isinstance(part, str) and part in self.ids):
+                continue  # a capability or a made part has no line to count
+            if not _is_count(qty) or set(requirement) & _NOT_A_PART_FIELD:
+                return  # refused by requirement_rules or the structure check
+            asked[part] = asked.get(part, 0) + qty
+            first.setdefault(part, index)
+        for part, index in first.items():
+            where = f"requires[{index}]"
+            if part not in has_line:
+                self.bad(where, f"names {_shown(part)}, but the bom has no line for it (an "
+                         "alternate is not a line), so the build's list never says where "
+                         "it goes: add a bom line for it, or take it out of requires")
+            elif listed.get(part, 0) != asked[part]:
+                self.bad(where, f"asks for {asked[part]} of {_shown(part)}, but the bom's "
+                         f"lines for it that are not optional hold {listed.get(part, 0)}, so "
+                         "the have-and-need answer and the build disagree on how many: make "
+                         "the counts equal, and put a spare on an optional line")
 
     def wiring_rules(self, m: dict, bom_parts: dict, printed: set) -> None:
         """Wires run between pins of bom parts, and a pin belongs to one net."""
