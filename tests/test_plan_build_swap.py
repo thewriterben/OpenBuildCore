@@ -12,6 +12,7 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "tests")]
@@ -27,6 +28,9 @@ from test_store import load_server  # noqa: E402
 PROJECT = "env-monitor-modules"
 ADAFRUIT = "electronic/adafruit-2652-bme280-stemma-qt"
 SPARKFUN = "electronic/sparkfun-15440-bme280-qwiic"
+# Where each wired pin of U2 goes on the alternate, as OpenPartsCore's records map it.
+PINS = [{"pin": "VIN", "to": "3V3", "net": "3V3"}, {"pin": "GND", "to": "GND", "net": "GND"},
+        {"pin": "SDI", "to": "SDA", "net": "SDA1"}, {"pin": "SCK", "to": "SCL", "net": "SCL1"}]
 
 
 def requirements(result: dict) -> list:
@@ -58,7 +62,7 @@ class SwappedPreviewTests(SiblingsTestCase):
         self.assertEqual(result["refusal"]["declared_by"], "catalogue")
         self.assertEqual(result["refusal"]["declared"], ["none"])
         self.assertEqual(result["swap"], {"ref": "U2", "from": ADAFRUIT, "to": SPARKFUN,
-                                          "basis": plan_build.SWAP_BASIS})
+                                          "basis": plan_build.SWAP_BASIS, "pins": PINS})
         for key in BUILD_KEYS:
             self.assertIn(key, result)
 
@@ -78,7 +82,38 @@ class SwappedPreviewTests(SiblingsTestCase):
         self.assertNotIn("swap", shipped)
         self.assertEqual(set(swapped) - set(shipped), {"swap"})
         differ = sorted(key for key in shipped if swapped[key] != shipped[key])
-        self.assertEqual(differ, ["have_and_need", "to_buy"])
+        self.assertEqual(differ, ["have_and_need", "to_buy", "wiring"])
+
+    def test_the_wiring_shows_each_moved_end_on_its_new_pin(self):
+        swapped, shipped = self.swapped()["wiring"], self.unswapped()["wiring"]
+        moved = {f"U2.{row['pin']}": f"U2.{row['to']}" for row in PINS}
+        for before, after in zip(shipped["wires"], swapped["wires"], strict=True):
+            self.assertEqual(after["net"], before["net"])
+            for side in ("from", "to"):
+                self.assertEqual(after[side]["end"],
+                                 moved.get(before[side]["end"], before[side]["end"]))
+                if after[side]["ref"] == "U2":
+                    self.assertEqual(after[side]["part_id"], SPARKFUN)
+        self.assertEqual(sum(swapped["counts"].values()), sum(shipped["counts"].values()))
+
+    def test_the_pins_are_the_maps_rows_for_this_line_and_alternate_only(self):
+        real = plan_build.validate.alternate_pin_map
+
+        def with_others(project, functions):
+            rows = real(project, functions)
+            other = dict(rows[0], alternate="electronic/another-bme280", to="X")
+            return [other, dict(rows[0], ref="U9", to="Y")] + rows
+
+        with mock.patch.object(plan_build.validate, "alternate_pin_map", with_others):
+            self.assertEqual(self.swapped()["swap"]["pins"], PINS)
+
+    def test_the_text_gives_each_moved_pin(self):
+        text = plan_build.render(self.swapped())
+        self.assertIn("U2 pins: VIN -> 3V3, GND -> GND, SDI -> SDA, SCK -> SCL", text)
+        self.assertIn("    SDA1: U1.SDA1 -> U2.SDA", text)
+        unwired = self.swapped()
+        unwired["swap"]["pins"] = []
+        self.assertIn("    U2 pins: none wired\n", plan_build.render(unwired))
 
     def test_holding_the_shipped_part_still_meets_the_swapped_need(self):
         owned = {ADAFRUIT: 1}
@@ -95,7 +130,7 @@ class SwappedPreviewTests(SiblingsTestCase):
         self.assertEqual(result["declined"][0]["errors"],
                          self.refusal_reasons("U1", SPARKFUN))
         self.assertEqual(result["swap"], {"ref": "U1", "from": None, "to": SPARKFUN,
-                                          "basis": None})
+                                          "basis": None, "pins": None})
         self.assertIsNone(result["name"])
         self.assertEqual(result["refusal"]["list"]["sha256"], self.listed["sha256"])
         for key in BUILD_KEYS:

@@ -219,6 +219,8 @@ python scripts/plan_build.py env-monitor-modules --swap U2=electronic/sparkfun-1
 
 previews the catalogue project swapped the same way, with nothing written (ADR-0026). It is still the catalogue's project, so it declares what the shipped one declares, and the preview says under its title that the steps, hazards, tools and skills are the ones written for the project as shipped. A swap that `swap_part.py` would refuse declines the preview, with its reasons. The MCP tool `plan_build` takes the same swap as its optional `swap` argument (ADR-0027).
 
+Every preview ends with the wiring: each wire's net and both ends, and how many ends were checked against a pin list in the part's record and how many were not, naming each part without one (ADR-0028). A swapped preview's wiring is the swapped manifest's, and under the title it lists where each of the line's wired pins went (`SDI -> SDA`).
+
 ### Your own records, in one folder
 
 Everything above read `example/`, and said so on stderr: `note: reading example data, not a user's store`. Your own machines and inventory live in a **store**: one folder, named by the environment variable `OBC_STORE` (ADR-0013).

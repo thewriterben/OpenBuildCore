@@ -343,8 +343,11 @@ def plan_build(project_id: str, as_of: str, max_age_days: int, swap: str = "") -
     (ADR-0014). Read `status` first. "preview": what the build needs and what
     is on hand (`have_and_need`), what to buy and where its manifest's author
     last saw it (`to_buy`, no upload files and no price), the `tools` and
-    `skills` the manifest names, what is printed (`print`) and every step that
-    carries a hazard (`hazards`). "declined": `declined` holds each reason with
+    `skills` the manifest names, what is printed (`print`), every step that
+    carries a hazard (`hazards`), and the `wiring`: each wire's net and both
+    ends, each end with its part and whether `checked`, that is whether the
+    part's record lists pins, with the `counts` of checked and unchecked ends
+    (ADR-0028). "declined": `declined` holds each reason with
     a `code`, and nothing of the build is in the answer.
 
     The project's refusal categories are checked on every call against
@@ -372,11 +375,13 @@ def plan_build(project_id: str, as_of: str, max_age_days: int, swap: str = "") -
     project previewed with bom line REF's part swapped for one of the
     alternates that line lists, as `scripts/plan_build.py --swap` previews it
     (ADR-0026). Nothing is written. The answer then carries a `swap` block:
-    `ref`, `from`, `to` and `basis`. `basis` says that the build with the
+    `ref`, `from`, `to`, `basis` and `pins`, where each wired pin of the
+    line's part went on the alternate (ADR-0028); the `wiring` is the swapped
+    manifest's. `basis` says that the build with the
     alternate has not been reviewed: what the project declares, its steps,
     hazards, tools and skills are the ones written for the part it shipped
     with. A swap the project does not allow is declined (`swap-refused`, the
-    reasons in `errors`), with `from` and `basis` null. A `swap` that is not
+    reasons in `errors`), with `from`, `basis` and `pins` null. A `swap` that is not
     REF=ALTERNATE is an error, not a decline; empty, or null, is no swap.
 
     This writes nothing and reaches no network. A preview carries

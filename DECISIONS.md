@@ -838,3 +838,26 @@ Not in this change: steps and other free text that name the part, which are not 
 
 - **Two arguments, `swap_ref` and `swap_to`.** No parsing, but a spelling the script does not use, so a swap read in one place would have to be rewritten for the other.
 - **A declined answer for a malformed swap.** A swap that cannot be read is a request the tool could not take, as an unknown project id is; a decline is an answer about the project.
+
+## ADR-0028 — the build preview shows the wiring, and a swapped one shows where each pin went
+
+**Date:** 2026-12-19
+**Status:** accepted. `scripts/plan_build.py` gains `wiring_of()`, the preview gains a `wiring` block, and a swapped preview's `swap` block gains `pins`. This does one of the things ADR-0024 left out ("the advisor or `plan_build` showing the map"); the advisor still does not show it. ADR-0024's and ADR-0026's text is left as it was.
+
+**Context.** A version 1 manifest records how its parts are wired (ADR-0014), the validator holds each wire end to a pin its part's record lists and counts the ends it could not hold (ADR-0023), and a swap moves each end on the swapped line to the alternate's pin (ADR-0024, ADR-0025). The preview showed none of it, so whoever reads a preview before a build was not told what to connect to what, which ends no record backs, or, after a swap, that `SDI` is now `SDA`.
+
+**Decision.**
+
+- **Every preview carries the wiring (Benji's choice),** swapped or not, as data and in the text view: each wire's net and both ends, each end with its ref, pin, the part its ref names in the bom, and `checked`.
+- **An end is `checked` when its part's record lists pins** (`validate.pins_of` is not None), which is when the validator has held it to one of them; otherwise it is unchecked, as ADR-0023 counts it. `counts` gives `checked` and `unchecked`, and they are the counts `validate.check_project` keeps for the same manifest and records. The text view names each part with no pin list once, with its ref.
+- **A version 0 manifest's block is `not_recorded`**, as print time is: that version has no wiring field. A version 1 manifest whose `wiring` is null gives `none_named`, as its tools and skills do. Neither is an empty list, which would read as a build with nothing to connect.
+- **A swapped preview's `swap` block lists each wired pin of the line's part with the alternate's pin it moved to and its net** (`pins`), the rows of `validate.alternate_pin_map` for that line and alternate. A swap that is accepted has every wired pin mapped (ADR-0025 refuses the rest), so each row is one pin to one pin. The wiring block of a swapped preview is the swapped manifest's, so its ends already name the new pins; `pins` says which they were. A refused swap's `pins` is null, as its `from` and `basis` are. The text view prints the pins under the swap's basis, or "none wired" for a line none of whose pins is wired.
+- **The MCP tool `plan_build` returns the same,** since its answer is the script's `--json` answer plus `data_source`. Still ten tools.
+
+**Consequences.** The shipped `env-monitor-modules` previews 8 wires, 8 ends checked and 8 unchecked, all on U1, a board, whose record lists no pins (OpenPartsCore ADR-0010). Swapped to the SparkFun BME280 it lists VIN to 3V3, GND to GND, SDI to SDA and SCK to SCL. A swapped preview now differs from the shipped one in `wiring` as well as in `have_and_need` and `to_buy`. A declined preview carries no wiring, as it carries nothing of the build.
+
+**Alternatives rejected.**
+
+- **Wiring on a swapped preview only.** The ends no record backs matter as much before a swap as after it, and a block that is sometimes absent is one more case for a caller to tell apart.
+- **Each moved end's old pin on the wiring block itself.** It repeats `pins` once per wire, and a wire end would carry a name that is not in the manifest it came from.
+- **An empty list for a manifest with no wiring.** It says the build connects nothing, which neither a version 0 manifest nor a null field records.
