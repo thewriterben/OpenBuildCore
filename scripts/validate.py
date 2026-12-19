@@ -214,7 +214,7 @@ def alternate_line(name: str, row: dict) -> str:
 
 def check_project(path: Path, ids: set, capabilities: set,
                   provides: dict | None = None, pins: dict | None = None,
-                  counts: dict | None = None) -> list:
+                  counts: dict | None = None, *, text: str | None = None) -> list:
     """Check one project file. A version 1 manifest also needs provides: each part id
     with the capabilities it provides, as load_provides gives it; and pins: each part
     id whose record lists its pins, with their names, as load_pins gives it.
@@ -222,6 +222,9 @@ def check_project(path: Path, ids: set, capabilities: set,
     When counts is a dict, the wire ends of a version 1 manifest are added to it:
     "checked" for ends on a part with a pin list, "unchecked" for ends on a part
     without one (ADR-0023). The returned list stays the errors alone.
+
+    When text is given, it is checked in place of the file's contents, under
+    the file's name: swap_part checks a manifest it has not written (ADR-0025).
     """
     errors = []
 
@@ -229,7 +232,8 @@ def check_project(path: Path, ids: set, capabilities: set,
         errors.append(f"{path.name}: {message}")
 
     try:
-        project, duplicates, top_duplicates = _read_json(path)
+        project, duplicates, top_duplicates = (
+            _read_json(path) if text is None else _parse_json(text))
     except UnicodeDecodeError:
         return [f"{path.name}: is not UTF-8 text"]
     except json.JSONDecodeError as exc:

@@ -203,6 +203,14 @@ The preview is also where a project's declared refusal categories are checked. T
 
 A category that is on the list but not refused network-wide is shown with the list's own stance, and the preview goes ahead. Those stances say which node of a network takes a job, and a preview on your own bench has no node to ask (ADR-0014).
 
+### Swapping a part for one of its alternates
+
+```
+python scripts/swap_part.py env-monitor-modules U2 electronic/sparkfun-15440-bme280-qwiic > swapped/env-monitor-modules.json
+```
+
+prints the manifest with U2's part swapped for the alternate (ADR-0025). The old part takes the alternate's place among the line's alternates, the line's distributor hints are dropped, each wire end on U2 moves to the alternate's pin with a shared function (`SDI` to `SDA`), and, when the line is not optional, its count in `requires` moves with the part. A wired pin that does not map to exactly one pin refuses the swap, with every such pin listed. Nothing is written but what you redirect; keep the file named after the manifest's id, which the validator requires, and `plan_build --manifest` declines the printed file until it declares its own `policy_categories`.
+
 ### Your own records, in one folder
 
 Everything above read `example/`, and said so on stderr: `note: reading example data, not a user's store`. Your own machines and inventory live in a **store**: one folder, named by the environment variable `OBC_STORE` (ADR-0013).
