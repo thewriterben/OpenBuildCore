@@ -1086,8 +1086,11 @@ class _ManifestV1:
         part provides; an alternate does not name it.
         """
         requirements = [r for r in _as_list(m.get("requires")) if isinstance(r, dict)]
-        named_parts = {r.get("part_id") for r in requirements} - {None}
-        named_capabilities = {r.get("capability") for r in requirements} - {None}
+        # A field of the wrong type is refused by the structure check; it names nothing.
+        named_parts = {r.get("part_id") for r in requirements
+                       if isinstance(r.get("part_id"), str)}
+        named_capabilities = {r.get("capability") for r in requirements
+                              if isinstance(r.get("capability"), str)}
         for index, line in enumerate(_as_list(m.get("bom"))):
             if not isinstance(line, dict) or line.get("optional") is not False:
                 continue

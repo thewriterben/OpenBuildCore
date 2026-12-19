@@ -690,6 +690,15 @@ class BomNeedTests(_Case):
         self.assertRefused(errors, ": bom[2].part_id: ", "is not in the registry")
         self.assertEqual(len(errors), 1, errors)
 
+    def test_a_requirement_field_of_the_wrong_type_is_refused_without_a_crash(self):
+        # The structure check refuses the field; this rule must not raise on it.
+        for field in ("part_id", "capability"):
+            for value in (["gpio"], {"a": 1}):
+                with self.subTest(field=field, value=value):
+                    document = fixture()
+                    document["requires"][0] = {field: value, "qty": 1}
+                    self.assertRefused(self.check(document), f": requires[0].{field}: ")
+
     def test_a_version_1_manifest_is_not_checked_without_provides(self):
         path = self.folder / "env-monitor-modules.json"
         path.write_text(json.dumps(fixture()), encoding="utf-8")
