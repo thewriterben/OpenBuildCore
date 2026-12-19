@@ -217,7 +217,7 @@ To preview the build with the alternate instead of keeping a file,
 python scripts/plan_build.py env-monitor-modules --swap U2=electronic/sparkfun-15440-bme280-qwiic --as-of 2026-12-19 --max-age-days 90
 ```
 
-previews the catalogue project swapped the same way, with nothing written (ADR-0026). It is still the catalogue's project, so it declares what the shipped one declares, and the preview says under its title that the steps, hazards, tools and skills are the ones written for the project as shipped. A swap that `swap_part.py` would refuse declines the preview, with its reasons.
+previews the catalogue project swapped the same way, with nothing written (ADR-0026). It is still the catalogue's project, so it declares what the shipped one declares, and the preview says under its title that the steps, hazards, tools and skills are the ones written for the project as shipped. A swap that `swap_part.py` would refuse declines the preview, with its reasons. The MCP tool `plan_build` takes the same swap as its optional `swap` argument (ADR-0027).
 
 ### Your own records, in one folder
 

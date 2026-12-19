@@ -817,3 +817,24 @@ Not in this change: steps and other free text that name the part, which are not 
 - **Decline the swapped project as undeclared.** The swap changes no field a declaration covers, and the person would have to write a declaration for a project the catalogue already declared.
 - **Keep the declaration and say nothing.** The preview would read as a reviewed build when the build with the alternate has not been reviewed.
 - **Exit 2 for a refused swap.** Exit 2 is a request that could not be read; a refused swap is an answer about the project, with reasons, as a decline is.
+
+## ADR-0027 — the MCP tool `plan_build` takes a swap, spelled as `--swap` is
+
+**Date:** 2026-12-19
+**Status:** accepted. `obc_mcp/server.py`'s `plan_build` gains an optional `swap`, and `scripts/plan_build.py` gains `parse_swap()`, which `--swap` and the tool both use. This settles what ADR-0026's Consequences left for a later change; ADR-0026's text is left as it was.
+
+**Context.** ADR-0026 gave the script `--swap REF=ALTERNATE`, and the MCP tool, which an assistant calls, took no swap (Benji's choice, as a slice of its own). The tool's answer is the script's `--json` answer plus `data_source` on a preview (ADR-0014), so the swap's answer, its `swap` block and its `swap-refused` decline were already decided.
+
+**Decision.**
+
+- **One string, spelled as `--swap` is (Benji's choice).** `plan_build(project_id, as_of, max_age_days, swap="")`. An empty `swap` is no swap, and so is a null one from a client, and the answer is the one the tool gave before. This differs from the script, where `--swap ""` is a swap that cannot be read and exits 2: the tool's argument is always there, and empty is how a client leaves it out. `swap="U2=electronic/..."` gives what `scripts/plan_build.py <project-id> --swap U2=electronic/... --json` prints, plus `data_source` on a preview. The parse is `parse_swap()`, one function for both, so the two cannot come to read a swap differently.
+- **A swap that is not REF=ALTERNATE is an error, not a decline (Benji's choice),** as it is exit 2 from the script: no '=', an empty side or a second '='. It raises `ValueError` once the project id is found in the catalogue (an unknown id is refused first) and before the inventory, the parts or the manifest is read, with what was typed quoted as the validator quotes a value. A swap the project does not allow is the declined answer ADR-0026 gives (`swap-refused`, exit 1 from the script).
+- **The swap is checked against the parts the preview is judged against.** The tool passes `preview_swapped` the folder `OPC_DIR` names, the one its registry is loaded from.
+- **Still ten tools.** The swap is an argument of `plan_build`, not a tool of its own, and no argument names a file or a list.
+
+**Consequences.** `plan_build("env-monitor-modules", "2026-12-19", 90, swap="U2=electronic/sparkfun-15440-bme280-qwiic")`, against the shipped example inventory, equals the script's `preview_swapped` answer for the same inputs once `data_source` is removed, and `swap="U1=..."` equals its decline, which carries no `data_source`. The tests that pin the tool's parameters now name four, three of them required. The CLI's message for a malformed `--swap` now begins `--swap: a swap is REF=ALTERNATE`; it still exits 2.
+
+**Alternatives rejected.**
+
+- **Two arguments, `swap_ref` and `swap_to`.** No parsing, but a spelling the script does not use, so a swap read in one place would have to be rewritten for the other.
+- **A declined answer for a malformed swap.** A swap that cannot be read is a request the tool could not take, as an unknown project id is; a decline is an answer about the project.
