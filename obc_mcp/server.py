@@ -76,10 +76,13 @@ def _data_source(*kinds: str) -> dict:
     return store.describe(*(_source(kind) for kind in kinds))
 
 
+def _parts_dir() -> Path:
+    return Path(os.getenv("OPC_DIR", str(advisor.DEFAULT_PARTS)))
+
+
 def _load():
     inventory_path = _source("inventory").path
-    parts_dir = Path(os.getenv("OPC_DIR", str(advisor.DEFAULT_PARTS)))
-    registry = advisor.load_registry(parts_dir)
+    registry = advisor.load_registry(_parts_dir())
     held = advisor.read_inventory(inventory_path, registry)
     projects = advisor.load_projects(ROOT / "data" / "projects")
     return registry, held, projects
@@ -333,7 +336,7 @@ def _refusal_spec() -> Path:
 
 
 @server.tool()
-def plan_build(project_id: str, as_of: str, max_age_days: int) -> dict:
+def plan_build(project_id: str, as_of: str, max_age_days: int, swap: str = "") -> dict:
     """A preview of one catalogue project, before anything is bought or printed.
 
     The answer is what `scripts/plan_build.py` gives for the same project
@@ -365,16 +368,33 @@ def plan_build(project_id: str, as_of: str, max_age_days: int) -> dict:
     carries `qty_estimated`, `rests_on_estimate` and each gap's
     `probably_have`, as described there.
 
+    `swap` is empty, or REF=ALTERNATE (such as "U2=electronic/..."): the
+    project previewed with bom line REF's part swapped for one of the
+    alternates that line lists, as `scripts/plan_build.py --swap` previews it
+    (ADR-0026). Nothing is written. The answer then carries a `swap` block:
+    `ref`, `from`, `to` and `basis`. `basis` says that the build with the
+    alternate has not been reviewed: what the project declares, its steps,
+    hazards, tools and skills are the ones written for the part it shipped
+    with. A swap the project does not allow is declined (`swap-refused`, the
+    reasons in `errors`), with `from` and `basis` null. A `swap` that is not
+    REF=ALTERNATE is an error, not a decline; empty, or null, is no swap.
+
     This writes nothing and reaches no network. A preview carries
     `data_source`, since it was judged against the inventory and the machines;
     a decline holds nothing computed from either and carries none.
     """
     manifest_path = plan_build_lib.catalogue_manifest(project_id)
+    swapped = plan_build_lib.parse_swap(swap) if swap else None
     registry, held, _ = _load()
-    result = plan_build_lib.preview_file(
-        manifest_path, held["owned"], registry, _machines_or_none(), _refusal_spec(),
-        as_of=as_of, max_age_days=max_age_days, from_catalogue=True,
-        **advisor.matcher_inputs(held))
+    dated = {"as_of": as_of, "max_age_days": max_age_days, **advisor.matcher_inputs(held)}
+    if swapped:
+        result = plan_build_lib.preview_swapped(
+            project_id, *swapped, _parts_dir(), held["owned"], registry,
+            _machines_or_none(), _refusal_spec(), **dated)
+    else:
+        result = plan_build_lib.preview_file(
+            manifest_path, held["owned"], registry, _machines_or_none(), _refusal_spec(),
+            from_catalogue=True, **dated)
     if result["status"] == "preview":
         result["data_source"] = _data_source("inventory", "machines")
     return result

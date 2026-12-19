@@ -20,8 +20,9 @@ import advisor  # noqa: E402
 import plan_build  # noqa: E402
 import swap_part  # noqa: E402
 from test_plan_build import (  # noqa: E402
-    AS_OF, BUILD_KEYS, MAX_AGE, CommandLineTests, SiblingsTestCase, codes,
+    AS_OF, BUILD_KEYS, MAX_AGE, CommandLineTests, SiblingsTestCase, call_tool, codes,
     writes_and_connections_refused)
+from test_store import load_server  # noqa: E402
 
 PROJECT = "env-monitor-modules"
 ADAFRUIT = "electronic/adafruit-2652-bme280-stemma-qt"
@@ -254,6 +255,55 @@ class SwapScriptTests(SiblingsTestCase):
         self.assertEqual(run.returncode, 1, run.stderr)
         self.assertNotIn(b"Traceback", run.stderr)
         self.assertIn(b"DECLINED", run.stdout)
+
+
+class McpSwapTests(SiblingsTestCase):
+    """obc_mcp's `plan_build` with a swap, over the shipped catalogue, registry
+    and inventory: its answer is the script's, with `data_source` on a preview."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.server = load_server()
+        cls.env = {"OPC_DIR": advisor.DEFAULT_PARTS, "OBC_INVENTORY": advisor.DEFAULT_INVENTORY,
+                   "OBC_MACHINES": ROOT / "no-such-folder" / "machines.json"}
+        cls.held = advisor.read_inventory(advisor.DEFAULT_INVENTORY, cls.registry)
+
+    def call(self, swap):
+        return call_tool(self.server, PROJECT, spec_env=self.spec, swap=swap, **self.env)
+
+    def scripts(self, ref, alternate):
+        return plan_build.preview_swapped(
+            PROJECT, ref, alternate, advisor.DEFAULT_PARTS, self.held["owned"], self.registry,
+            None, self.spec, as_of=AS_OF, max_age_days=MAX_AGE,
+            **advisor.matcher_inputs(self.held))
+
+    def test_a_swap_is_the_scripts_swapped_preview(self):
+        result = self.call(f"U2={SPARKFUN}")
+        self.assertEqual(result["status"], "preview", result.get("declined"))
+        self.assertIn("data_source", result)
+        result.pop("data_source")
+        self.assertEqual(result, self.scripts("U2", SPARKFUN))
+        self.assertEqual((result["swap"]["from"], result["swap"]["to"]), (ADAFRUIT, SPARKFUN))
+        json.dumps(result)
+
+    def test_a_refused_swap_is_the_scripts_decline(self):
+        result = self.call(f"U1={SPARKFUN}")
+        self.assertEqual(codes(result), ["swap-refused"])
+        self.assertNotIn("data_source", result, "a decline was not judged against a store")
+        self.assertEqual(result, self.scripts("U1", SPARKFUN))
+
+    def test_without_a_swap_there_is_no_swap_block(self):
+        result = call_tool(self.server, PROJECT, spec_env=self.spec, **self.env)
+        self.assertEqual(result["status"], "preview")
+        self.assertNotIn("swap", result)
+
+    def test_nothing_is_written_and_no_connection_made(self):
+        shipped_text = plan_build.catalogue_manifest(PROJECT).read_bytes()
+        with writes_and_connections_refused():
+            shown, refused = self.call(f"U2={SPARKFUN}"), self.call(f"U1={SPARKFUN}")
+        self.assertEqual((shown["status"], refused["status"]), ("preview", "declined"))
+        self.assertEqual(plan_build.catalogue_manifest(PROJECT).read_bytes(), shipped_text)
 
 
 # CommandLineTests is imported for its run_main; left in this module's

@@ -745,14 +745,18 @@ class CommandLineTests(SiblingsTestCase):
                 self.assertTrue(err.strip())
 
 
-def call_tool(server, project_id, *, spec_env=None, as_of=AS_OF, max_age_days=MAX_AGE, **env):
+def call_tool(server, project_id, *, spec_env=None, as_of=AS_OF, max_age_days=MAX_AGE,
+              swap=None, **env):
     """obc_mcp's `plan_build`, called as the function it is: the store's
-    variables and OBC_REFUSAL_SPEC unset, then `env` and `spec_env` set."""
+    variables and OBC_REFUSAL_SPEC unset, then `env` and `spec_env` set.
+    With swap None the tool's own default is used."""
+    swapping = {} if swap is None else {"swap": swap}
     with environment(**env):
         os.environ.pop(server.SPEC_ENV, None)
         if spec_env is not None:
             os.environ[server.SPEC_ENV] = str(spec_env)
-        return server.plan_build(project_id, as_of=as_of, max_age_days=max_age_days)
+        return server.plan_build(project_id, as_of=as_of, max_age_days=max_age_days,
+                                 **swapping)
 
 
 class McpToolTests(WithSpec):
@@ -883,15 +887,59 @@ class McpToolTests(WithSpec):
 
     def test_as_of_and_max_age_days_are_required_and_nothing_else_is_taken(self):
         parameters = inspect.signature(self.server.plan_build).parameters
-        # Exactly these three: no argument names a list or a file.
-        self.assertEqual(list(parameters), ["project_id", "as_of", "max_age_days"])
-        for parameter in parameters.values():
-            self.assertIs(parameter.default, inspect.Parameter.empty, parameter.name)
+        # Exactly these four: no argument names a list or a file. The swap
+        # (ADR-0026) is optional, and empty means none.
+        self.assertEqual(list(parameters), ["project_id", "as_of", "max_age_days", "swap"])
+        for name in ("project_id", "as_of", "max_age_days"):
+            self.assertIs(parameters[name].default, inspect.Parameter.empty, name)
+        self.assertEqual(parameters["swap"].default, "")
         with environment(**self.env):
             for name, kwargs in {"no as_of": {"max_age_days": MAX_AGE},
                                  "no max_age_days": {"as_of": AS_OF}, "neither": {}}.items():
                 with self.subTest(name), self.assertRaises(TypeError):
                     self.server.plan_build("cut-down", **kwargs)
+
+    def test_an_empty_or_null_swap_is_no_swap(self):
+        unswapped = self.call("cut-down")
+        with environment(**self.env):
+            null = self.server.plan_build("cut-down", AS_OF, MAX_AGE, None)
+        for name, result in {"empty": self.call("cut-down", swap=""), "null": null}.items():
+            with self.subTest(name):
+                self.assertEqual(result, unswapped)
+                self.assertNotIn("swap", result)
+
+    def test_a_swap_that_is_not_ref_equals_alternate_is_an_error_not_a_decline(self):
+        for name, swap in {"no equals sign": "U2", "no ref": "=electronic/x",
+                           "no alternate": "U2=", "two equals signs": "U2=a=b",
+                           "a space": " ", "not ascii": "U2\u0131"}.items():
+            with self.subTest(name), self.assertRaises(ValueError) as caught:
+                self.call("cut-down", swap=swap)
+            self.assertIn("REF=ALTERNATE", str(caught.exception))
+            self.assertTrue(str(caught.exception).isascii(), caught.exception)
+
+    def test_a_malformed_swap_is_refused_before_the_store_or_the_parts_are_read(self):
+        refuse = AssertionError("read after a swap that cannot be read")
+        with mock.patch.object(self.server.advisor, "load_registry", side_effect=refuse), \
+                mock.patch.object(self.server.advisor, "read_inventory", side_effect=refuse), \
+                self.assertRaises(ValueError) as caught:
+            self.call("cut-down", swap="U2")
+        self.assertIn("REF=ALTERNATE", str(caught.exception))
+
+    def test_a_swap_is_checked_against_the_parts_opc_dir_names(self):
+        # The registry the preview is judged against is loaded from OPC_DIR,
+        # so the swap must be checked against the same folder (ADR-0027).
+        with mock.patch.object(plan_build, "preview_swapped",
+                               wraps=plan_build.preview_swapped) as seen:
+            result = self.call("cut-down", swap="U1=electronic/x")
+        self.assertEqual(seen.call_count, 1)
+        self.assertEqual(seen.call_args.args[:4],
+                         ("cut-down", "U1", "electronic/x", self.folder / "parts"))
+        self.assertEqual(result["swap"]["ref"], "U1")
+
+    def test_an_unknown_project_id_with_a_swap_is_refused_by_name(self):
+        with self.assertRaises(ValueError) as caught:
+            self.call("no-such-project", swap="U2=electronic/x")
+        self.assertIn("'no-such-project'", str(caught.exception))
 
     def test_a_date_that_is_not_one_is_an_error_not_a_preview(self):
         for name, kwargs in {"a word": {"as_of": "yesterday"},

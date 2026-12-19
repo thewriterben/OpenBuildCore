@@ -443,6 +443,19 @@ SWAP_BASIS = ("the alternate is one the catalogue lists, but the build with it h
               "the ones written for the project as shipped (ADR-0026)")
 
 
+def parse_swap(text: str) -> tuple[str, str]:
+    """REF=ALTERNATE as --swap and the MCP tool's `swap` take it: (ref, alternate).
+
+    Raises ValueError, quoting what was typed as the validator quotes a value,
+    when either side is empty or there is a second "=".
+    """
+    ref, _, alternate = text.partition("=")
+    if not ref or not alternate or "=" in alternate:
+        raise ValueError("a swap is REF=ALTERNATE, such as U2=electronic/..., not "
+                         f"{validate._shown(text)}")
+    return ref, alternate
+
+
 def preview_swapped(project_id: str, ref: str, alternate: str, parts_dir: Path,
                     owned: dict, registry: dict, machines: list | None, spec_path: Path, *,
                     as_of: str, max_age_days: int, estimated: dict | None = None,
@@ -582,11 +595,10 @@ def main() -> int:
         print("give a project id or --manifest FILE, one of the two", file=sys.stderr)
         return 2
     if args.swap is not None:
-        ref, _, alternate = args.swap.partition("=")
-        if not ref or not alternate or "=" in alternate:
-            print("--swap takes REF=ALTERNATE, such as U2=electronic/..., not "
-                  f"{validate._shown(args.swap)}",
-                  file=sys.stderr)
+        try:
+            ref, alternate = parse_swap(args.swap)
+        except ValueError as exc:
+            print(f"--swap: {exc}", file=sys.stderr)
             return 2
         if args.manifest is not None:
             print("--swap takes a project id, not --manifest: swap a file with "
