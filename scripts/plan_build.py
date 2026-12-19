@@ -376,8 +376,10 @@ def preview_file(manifest_path: Path, owned: dict, registry: dict, machines: lis
                  probably_have: dict | None = None) -> dict:
     """Validate a manifest file, then preview it. An invalid manifest is declined."""
     manifest_path = Path(manifest_path)
-    capabilities = set().union(*(advisor.capabilities_of(entry) for entry in registry.values()))
-    errors = validate.check_project(manifest_path, set(registry), capabilities)
+    provides = {part: frozenset(advisor.capabilities_of(entry))
+                for part, entry in registry.items()}
+    capabilities = set().union(*provides.values())
+    errors = validate.check_project(manifest_path, set(registry), capabilities, provides)
     if errors:
         refusal_list, declines = _read_list(spec_path)
         declines.append({

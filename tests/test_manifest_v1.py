@@ -43,6 +43,14 @@ IDS = {
     "electronic/placeholder-display",
 }
 CAPS = {"gpio", "sensor_read"}
+# What each fixture part provides, as validate.load_provides gives it.
+PROVIDES = {
+    "boards/placeholder-development-board": frozenset({"gpio"}),
+    "electronic/placeholder-climate-sensor-breakout": frozenset({"sensor_read"}),
+    "electronic/placeholder-pin-compatible-breakout": frozenset({"sensor_read"}),
+    "electronic/placeholder-four-way-lead": frozenset(),
+    "electronic/placeholder-display": frozenset(),
+}
 
 DELETE = object()
 
@@ -94,7 +102,7 @@ class _Case(unittest.TestCase):
             document = document.encode("utf-8")
         path = self.folder / f"{name}.json"
         path.write_bytes(document)
-        return validate.check_project(path, IDS, CAPS)
+        return validate.check_project(path, IDS, CAPS, PROVIDES)
 
     def assertRefused(self, errors, *fragments):
         """One error carries every fragment."""
@@ -156,7 +164,7 @@ class VersionSwitchTests(_Case):
             with self.subTest(project=path.name):
                 document = json.loads(path.read_text(encoding="utf-8"))
                 version = document["schema_version"]
-                errors = validate.check_project(path, set(), set())
+                errors = validate.check_project(path, set(), set(), {})
                 self.assertEqual([e for e in errors if "version" in e], [])
                 if path.stem in SHIPPED_AS_VERSION_0:
                     self.assertEqual(version, 0)
@@ -524,7 +532,7 @@ class StructureTests(_Case):
         # fit, and holds no parameters: the webcam's measurements are inputs
         # to the model run, not part of the catalogue entry.
         path = ROOT / "data" / "projects" / "webcam-stand.json"
-        self.assertAccepted(validate.check_project(path, set(), set()))
+        self.assertAccepted(validate.check_project(path, set(), set(), {}))
         stand = json.loads(path.read_text(encoding="utf-8"))
         self.assertIsNone(stand["bom"])
         self.assertIsNone(stand["wiring"])
@@ -626,6 +634,67 @@ class StructureTests(_Case):
             ("deep objects", head + '{"a": ' * 50_000 + "1" + "}" * 50_000 + "}", "nests"),
             ("parsed, then too deep", head + "[" * 100 + "]" * 100 + "}",
              "nests more than 32 levels deep"))
+
+
+class BomNeedTests(_Case):
+    """A bom line that is not optional is named in requires (ADR-0021).
+
+    The fixture's requires lists U1, U2 and W1 by part. requires[0] to [2]
+    are those three; requires[3] is the case. U3, the display, is optional.
+    """
+
+    def test_a_required_line_that_requires_leaves_out_is_refused(self):
+        # Without W1's lead in requires, the answer would never count it.
+        document = changed((("requires",), fixture()["requires"][:2] + fixture()["requires"][3:]))
+        errors = self.check(document)
+        self.assertRefused(errors, ": bom[2]: ", '"W1"', '"electronic/placeholder-four-way-lead"',
+                           "requires names neither the part nor a capability it provides")
+        self.assertEqual(len(errors), 1, errors)
+
+    def test_an_optional_line_need_not_be_named(self):
+        document = fixture()
+        self.assertIs(document["bom"][3]["optional"], True)
+        self.assertNotIn(document["bom"][3]["part_id"],
+                         {line.get("part_id") for line in document["requires"]})
+        self.assertAccepted(self.check(document))
+
+    def test_an_optional_line_named_in_requires_is_accepted(self):
+        # ADR-0009: if requires names it, it is a need; nothing here objects.
+        document = fixture()
+        document["requires"].append({"part_id": document["bom"][3]["part_id"], "qty": 1})
+        self.assertAccepted(self.check(document))
+
+    def test_a_capability_the_part_provides_names_the_line(self):
+        # requires asks for any part that reads a sensor; U2's part is one.
+        self.assertAccepted(self.check(changed((("requires", 1), {"capability": "sensor_read",
+                                                                  "qty": 1}))))
+
+    def test_a_capability_the_part_does_not_provide_does_not_name_it(self):
+        # gpio is a capability, and U1's board provides it, so requires[2]
+        # becomes a real need; W1's lead provides nothing, so it is unnamed.
+        errors = self.check(changed((("requires", 2), {"capability": "gpio", "qty": 1})))
+        self.assertRefused(errors, ": bom[2]: ", '"W1"')
+        self.assertEqual(len(errors), 1, errors)
+
+    def test_an_alternate_in_requires_does_not_name_the_line(self):
+        # requires naming U2's alternate is a need for the alternate; U2's own
+        # part is then a line no need covers.
+        alternate = fixture()["bom"][1]["alternates"][0]
+        errors = self.check(changed((("requires", 1, "part_id"), alternate)))
+        self.assertRefused(errors, ": bom[1]: ", '"U2"')
+        self.assertEqual(len(errors), 1, errors)
+
+    def test_an_unknown_part_is_reported_once(self):
+        # Its own error says it is not in the registry; this rule adds nothing.
+        errors = self.check(changed((("bom", 2, "part_id"), "electronic/not-a-part")))
+        self.assertRefused(errors, ": bom[2].part_id: ", "is not in the registry")
+        self.assertEqual(len(errors), 1, errors)
+
+    def test_a_version_1_manifest_is_not_checked_without_provides(self):
+        path = self.folder / "env-monitor-modules.json"
+        path.write_text(json.dumps(fixture()), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            validate.check_project(path, IDS, CAPS)
 
 
 class SchemaTests(unittest.TestCase):
