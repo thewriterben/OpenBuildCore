@@ -70,10 +70,44 @@ def load_provides(parts_dir: Path) -> dict:
     return provides
 
 
+def pins_of(entry: dict) -> tuple | None:
+    """The pin names a part record lists, in its order; None when it lists none.
+
+    Only a module record carries pins (OpenPartsCore ADR-0010); a board, a
+    lead or a module without a pin list gives None, which is not an empty list:
+    it means nobody has cited the part's pins, not that it has none.
+    """
+    pins = (entry.get("module") or {}).get("pins")
+    if not pins:
+        return None
+    return tuple(pin["name"] for pin in pins)
+
+
+def load_pins(parts_dir: Path) -> dict:
+    """Each known part id whose record lists its pins, with their names (pins_of)."""
+    data_dir = parts_dir / "data"
+    if not data_dir.exists():
+        raise SystemExit(f"OpenPartsCore data not found at {data_dir}; pass --parts")
+    pins = {}
+    for path in sorted(data_dir.rglob("*.json")):
+        entry = json.loads(path.read_text(encoding="utf-8"))
+        names = pins_of(entry)
+        if names is not None:
+            pins[entry["id"]] = names
+    return pins
+
+
 def check_project(path: Path, ids: set, capabilities: set,
-                  provides: dict | None = None) -> list:
+                  provides: dict | None = None, pins: dict | None = None,
+                  counts: dict | None = None) -> list:
     """Check one project file. A version 1 manifest also needs provides: each part id
-    with the capabilities it provides, as load_provides gives it."""
+    with the capabilities it provides, as load_provides gives it; and pins: each part
+    id whose record lists its pins, with their names, as load_pins gives it.
+
+    When counts is a dict, the wire ends of a version 1 manifest are added to it:
+    "checked" for ends on a part with a pin list, "unchecked" for ends on a part
+    without one (ADR-0023). The returned list stays the errors alone.
+    """
     errors = []
 
     def bad(message: str) -> None:
@@ -104,7 +138,8 @@ def check_project(path: Path, ids: set, capabilities: set,
             return [f"{path.name}: schema_version {_shown(version)} is {_json_type(version)}, "
                     "not an integer; this validator knows versions 0 and 1"]
         if version == 1:
-            return check_project_v1(path, project, duplicates, ids, capabilities, provides)
+            return check_project_v1(path, project, duplicates, ids, capabilities, provides,
+                                    pins, counts)
         if version != 0:
             return [f"{path.name}: schema_version {_shown(version)} is not a version this "
                     "validator knows (it knows 0 and 1); refusing rather than guessing "
@@ -528,6 +563,9 @@ V1_RULES_BEYOND_SCHEMA = (
     "version is refused; the id is checked for shape only, not against OpenDesignCore "
     "(ADR-0010).",
     "A wire's ends are pins of bom parts and differ; no wire repeats; a pin is on one net.",
+    "Where a bom part's record lists its pins, a wire end on that part names one of them, "
+    "exactly; an end on a part whose record lists none is counted as unchecked, not "
+    "refused.",
     "Steps are numbered from 1 in order; their parts are refs and their tools are in "
     "tools; a reading check has a reading and passes in-range, and any other check "
     "passes user-confirms with no reading; a reading's unit fits its quantity and its "
@@ -695,6 +733,8 @@ class _ManifestV1:
         self.ids = ids
         self.capabilities = capabilities
         self.errors = []
+        self.pins = {}
+        self.pin_counts = {"checked": 0, "unchecked": 0}
 
     def bad(self, where: str, message: str) -> None:
         self.errors.append(f"{self.path.name}: {where or f'({self.noun})'}: {message}")
@@ -1191,6 +1231,8 @@ class _ManifestV1:
                 elif ref not in bom_parts:
                     self.bad(f"{where}.{side}", f"{_shown(end)} names no bom line; a wire runs "
                              "between pins of parts in the bom")
+                else:
+                    self.pin_rule(f"{where}.{side}", end, bom_parts[ref])
                 ends.append(end)
             net = wire.get("net")
             if len(ends) != 2 or not (isinstance(net, str) and V1_RE["net"].fullmatch(net)):
@@ -1208,6 +1250,27 @@ class _ManifestV1:
                 if other != net:
                     self.bad(where, f"puts {end} on net {net}, but it is already on net "
                              f"{other}; a pin belongs to one net, so this wiring is a short")
+
+    def pin_rule(self, where: str, end: str, part) -> None:
+        """A wire end on a part whose record lists its pins names one of them (ADR-0023).
+
+        A part whose record lists none is counted unchecked: its pins are
+        unknown, and the check says so rather than guessing (plan row M4).
+        """
+        names = self.pins.get(part) if isinstance(part, str) else None
+        if names is None:
+            self.pin_counts["unchecked"] += 1
+            return
+        self.pin_counts["checked"] += 1
+        pin = end.split(".", 1)[1]
+        if pin in names:
+            return
+        message = (f"{_shown(end)}: {_shown(part)} has no pin {_shown(pin)}; its pins are "
+                   f"{_listed(names)}")
+        same = [name for name in names if name.casefold() == pin.casefold()]
+        if same:
+            message += f" (pin names match exactly; {_shown(same[0])} differs only in case)"
+        self.bad(where, message)
 
     def step_rules(self, m: dict, refs: set) -> None:
         tools = {tool for tool in _as_list(m.get("tools")) if isinstance(tool, str)}
@@ -1396,15 +1459,22 @@ class _ManifestV1:
 
 
 def check_project_v1(path: Path, project: dict, duplicates: list, ids: set,
-                     capabilities: set, provides: dict | None) -> list:
+                     capabilities: set, provides: dict | None, pins: dict | None = None,
+                     counts: dict | None = None) -> list:
     """Check a version 1 manifest: structure, rules across fields, then the content scan."""
     if provides is None:
         # Without it, a bom line met through a capability would be refused
         # for want of data, not for anything in the manifest.
         raise ValueError("a version 1 manifest is checked with provides: each part id "
                          "with the capabilities it provides (load_provides)")
+    if pins is None:
+        # Without it, every wire end would pass as unchecked, and a run that
+        # forgot to load pins would read as a registry that lists none.
+        raise ValueError("a version 1 manifest is checked with pins: each part id whose "
+                         "record lists its pins, with their names (load_pins)")
     manifest = _ManifestV1(path, ids, capabilities)
     manifest.provides = provides
+    manifest.pins = pins
     for key in duplicates:
         manifest.bad("(document)", f"the key {_shown(key)} appears twice in one object; a "
                      "reader sees the first value and the parser keeps the last, so the file "
@@ -1412,6 +1482,9 @@ def check_project_v1(path: Path, project: dict, duplicates: list, ids: set,
     manifest.obj("", project, "manifest")
     manifest.cross_checks(project)
     manifest.scan(project)
+    if counts is not None:
+        for key, value in manifest.pin_counts.items():
+            counts[key] = counts.get(key, 0) + value
     return manifest.errors
 
 
@@ -2906,15 +2979,16 @@ def main() -> int:
         print(notice, file=sys.stderr)
 
     provides = load_provides(args.parts)
+    pins = load_pins(args.parts)
     ids, capabilities = set(provides), set().union(*provides.values())
-    failures = []
+    failures, counts = [], {"checked": 0, "unchecked": 0}
 
     projects = sorted((ROOT / "data" / "projects").glob("*.json"))
     if not projects:
         print("no projects found under data/projects", file=sys.stderr)
         return 1
     for path in projects:
-        failures.extend(check_project(path, ids, capabilities, provides))
+        failures.extend(check_project(path, ids, capabilities, provides, pins, counts))
 
     if inventory.path.exists():
         failures.extend(check_inventory(inventory.path, ids))
@@ -2930,6 +3004,10 @@ def main() -> int:
         f"{len(projects)} project(s) checked against {len(ids)} registry part(s) "
         f"and {len(capabilities)} capability token(s), plus {machine_count} machine(s); "
         f"{'all valid' if not failures else str(len(failures)) + ' problem(s)'}"
+    )
+    print(
+        f"wire ends: {counts['checked']} checked against their part's pin list, "
+        f"{counts['unchecked']} unchecked (the part's record lists no pins)"
     )
     return 1 if failures else 0
 

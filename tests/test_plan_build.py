@@ -665,6 +665,23 @@ class ShippedProjectsTests(SiblingsTestCase):
                     as_of=AS_OF, max_age_days=MAX_AGE, from_catalogue=True)
                 self.assertEqual(codes(result), ["refusal-list-unreadable"])
 
+    def test_a_wire_to_a_pin_the_part_does_not_list_is_declined(self):
+        # The preview checks pins as the validator does (ADR-0023): U2 is the
+        # BME280 breakout, whose record lists VIN, 3Vo, GND, SCK, SDO, SDI, CS.
+        document = json.loads(
+            (plan_build.CATALOGUE / "env-monitor-modules.json").read_text(encoding="utf-8"))
+        wire = next(w for w in document["wiring"] if w["to"] == "U2.VIN")
+        wire["to"] = "U2.VCC"
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "env-monitor-modules.json"
+            path.write_text(json.dumps(document), encoding="utf-8")
+            result = plan_build.preview_file(
+                path, {}, self.registry, None, self.spec,
+                as_of=AS_OF, max_age_days=MAX_AGE)
+        self.assertEqual(codes(result), ["manifest-invalid"])
+        self.assertTrue(any('has no pin "VCC"' in error
+                            for error in result["declined"][0]["errors"]), result)
+
     def test_a_shipped_file_given_as_a_file_is_not_the_catalogues(self):
         undeclared = [path for path in sorted(plan_build.CATALOGUE.glob("*.json"))
                       if json.loads(path.read_text(encoding="utf-8")).get(

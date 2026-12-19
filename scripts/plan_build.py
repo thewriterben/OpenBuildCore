@@ -379,7 +379,10 @@ def preview_file(manifest_path: Path, owned: dict, registry: dict, machines: lis
     provides = {part: frozenset(advisor.capabilities_of(entry))
                 for part, entry in registry.items()}
     capabilities = set().union(*provides.values())
-    errors = validate.check_project(manifest_path, set(registry), capabilities, provides)
+    pins = {part: names for part, entry in registry.items()
+            if (names := validate.pins_of(entry)) is not None}
+    errors = validate.check_project(manifest_path, set(registry), capabilities, provides,
+                                    pins)
     if errors:
         refusal_list, declines = _read_list(spec_path)
         declines.append({

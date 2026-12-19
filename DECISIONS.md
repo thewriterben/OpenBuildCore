@@ -715,3 +715,28 @@ Not in this change: reading alternates (a stand-in's count); counting capability
 - **Below-only: refuse only a bom that holds fewer.** A bom that holds more would pass, and the extra would never be bought, since the shopping list reads `requires`; a spare already has a place, an optional line.
 - **Reverse-only: build only the check that a named part has a line.** It leaves the case that started this, two leads on the bom and one in `requires`, unreported.
 - **Count optional lines too.** A spare that `requires` does not name would then be counted against the need, which ADR-0009 says it is not, and a manifest asking for one lead with a spare beside it would be refused.
+
+## ADR-0023 — A wire end on a part whose record lists its pins names one of them; an end on a part without a pin list is counted as unchecked
+
+**Date:** 2026-12-19
+**Status:** accepted. `scripts/validate.py` refuses a version 1 manifest with a wire end that breaks the rule, and so does `scripts/plan_build.py`, which checks a manifest with the same function. Version 0 is unchanged: it has no wiring.
+
+**Context.** A version 1 manifest's `wiring` lists wires as `{from, to, net}`, each end written `REF.PIN`. The validator checked that the ref is a bom line and not a printed part, and that a pin is on one net, but not that the pin exists: `U2.VCC` on a breakout whose pin is called `VIN` passed, and so did any name at all. OpenPartsCore now records the pins of some modules (`module.pins`, its ADR-0010): four of its 127 records list them, among them the BME280 and OLED breakouts that env-monitor-modules wires. A board record has no `module`, so a board's pins are listed nowhere; env-monitor-modules' sixteen wire ends are eight on the sensor and display and eight on its board. The studio plan says a pin's function or voltage that nobody has cited stays unknown, and a check that needs it says so and does not guess (row M4).
+
+**Decision.**
+
+- **Unchecked (Benji's choice).** A wire end whose bom part's record lists no pins is not refused. It is counted as unchecked, and `validate.py` prints the count of checked and unchecked wire ends after its summary line. Nothing is guessed from the part's name or kind.
+- **A listed part's pin is one of its pins, exactly.** When the part's record lists its pins, the end's pin name must be one of them, compared exactly; the error lists the part's pins in the record's order. Pin names are unique without regard to case (OpenPartsCore ADR-0010), so when the name differs from one of them only in case, the error names that pin; it is still refused, since the manifest is what a builder reads.
+- **What is counted.** Every wire end whose ref is a bom line is counted once, checked or unchecked; a refused end is counted as checked. An end that names no bom line, or a printed part, is refused as before and not counted. A wire's two ends are counted separately, and a pin on several wires is counted on each.
+- **Pins are an input, as provides is.** `validate.load_pins(parts_dir)` gives each part id whose record lists its pins, with their names (`validate.pins_of(entry)`). `check_project` takes it as `pins`, and a version 1 manifest is not checked without it: a run that forgot to load pins would otherwise pass every end as unchecked, and read as a registry that lists none. An empty map is allowed and makes every end unchecked. `check_project` takes an optional `counts` dict that it adds the two counts to; the list it returns is still the errors alone.
+- **Version 1 is amended in place**, as ADR-0021 and ADR-0022 did: this refuses files the schema's structure allows, and no shipped file is one of them. All eleven projects in `data/projects` pass against OpenPartsCore `24e42ace`, with 8 wire ends checked and 8 unchecked.
+
+**Consequences.** Tests in `tests/test_manifest_v1.py` (`WirePinTests`) hold the fixture's counts, a pin the part does not list (refused, with its pins), a pin in another case (refused, and named), an end on a part without a pin list (counted, not refused), an empty pin map, a refused end counted as checked, ends that name no bom line or a printed part (not counted), the `ValueError` without pins, and `pins_of`. `tests/test_validate.py` checks the shipped projects' counts against the real registry, and `tests/test_plan_build.py` that the preview declines a wire to a pin the part does not list. `plan_build`'s preview does not report the counts.
+
+Not in this change: board pin records (an OpenPartsCore schema decision: `module` is allowed only on electronic parts); voltage domains (`module.domains`) and pin functions; bus addresses.
+
+**Alternatives rejected.**
+
+- **Refuse an end on a part without a pin list.** env-monitor-modules would be refused for its board, whose record cannot carry pins, and so would any project wired to a board.
+- **Match pin names without regard to case.** A manifest that says `vin` where the part says `VIN` would pass and be printed as written; the hint gives the right name instead.
+- **Default `pins` to an empty map.** Every caller that did not pass it would pass every end unchecked, and nothing would say so but a count nobody printed.
