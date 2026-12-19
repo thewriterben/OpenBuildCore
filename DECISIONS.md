@@ -661,3 +661,30 @@ Not in this change: converting a version 0 file; any MCP tool that proposes or a
 - **Whole-part: any estimate flags every unit of that part.** It flags a project that the counted units alone could build.
 - **Estimate-first: estimated units are taken first.** The most pessimistic reading, and it flags projects the counted units could build.
 - **Allocating inferred parts as a fallback.** It would make an unconfirmed guess decide `buildable`, which ADR-0015 kept it from doing.
+
+## ADR-0021 — A bom line that is not optional is named in requires, by its part or by a capability its part provides
+
+**Date:** 2026-12-19
+**Status:** accepted. `scripts/validate.py` refuses a version 1 manifest with such a line, and so does `scripts/plan_build.py`, which checks a manifest with the same function. This settles what ADR-0009's Consequences left for a later change; ADR-0009's text is left as it was. Version 0 is unchanged: it has no bill of materials.
+
+**Context.** `requires` is the list of needs, and a bom line adds no need; it says how a need may be met (ADR-0009). So a line that is not optional and that `requires` leaves out is never counted, never reported short and never bought: the have-and-need answer does not know it is there. ADR-0009 said nothing reports this and that the validator should cross-check the two lists. Row A3 of OBC Master's studio plan (`docs/electronics-design-studio/PLAN.md`) carries the same gap.
+
+**Decision.**
+
+- **Part-or-capability (Benji's choice).** A bom line whose `optional` is false is named when a requirement in `requires` has its `part_id`, or when a requirement has a `capability` that the line's own part provides. Otherwise the manifest is refused at that line, `bom[i]`, with its ref and part, and the error says to name the line in `requires` or to mark it optional.
+- **What a part provides is the registry's word.** It is the part's `attributes.capabilities` in OpenPartsCore, the same field `requirement_rules` already checks a capability against. `validate.load_provides(parts_dir)` reads it, one entry per part id; `load_registry` is now built on it and returns what it did. `check_project` takes it as a fourth argument, `provides`. A version 1 file checked without it raises `ValueError`: without it a line met through a capability would be refused for want of data, not for anything in the manifest.
+- **An alternate does not name the line.** Only the line's own part counts. A requirement for an alternate is a need for the alternate, and the line's own part is then a line no need covers.
+- **Quantities are not compared.** A line named in `requires` passes whatever either `qty` says. ADR-0009 already reads the count from `requires`; a check that the two agree is not part of this change.
+- **Optional lines are not checked.** An optional line is reported, never a gap (ADR-0009). One that `requires` also names is a need, and nothing here objects.
+- **A line whose part is not in the registry gets no second error.** Its own error already says the part is not in the registry.
+- **Version 1 is amended in place**, as ADR-0010 amended it: this refuses files the schema's structure allows, and no shipped file is one of them. All eleven projects in `data/projects` pass against OpenPartsCore at 24e42ace; `scan-bench` names each of its nine bom parts in `requires`, and `env-monitor-modules` names its three required lines and leaves the optional display out. The sentence is added to `V1_RULES_BEYOND_SCHEMA`, so `schema/project.v1.schema.json` is regenerated.
+
+**Consequences.** Tests in `tests/test_manifest_v1.py` (`BomNeedTests`) hold a required line left out of `requires` (refused), an optional line left out (accepted), an optional line named (accepted), a line met by a capability its part provides (accepted), a capability its part does not provide (refused), a requirement for the line's alternate (refused), an unknown part (one error, not two), a requirement whose `part_id` or `capability` is a list or an object (refused by the structure check, with no crash here), and a version 1 check without `provides` (`ValueError`). Each test fails when the rule it holds is removed or changed. `tests/test_validate.py` checks the shipped projects against the real registry with `provides`.
+
+Not in this change: comparing quantities; reading alternates; a check the other way, that every part need in `requires` has a bom line; the advisor, which reads what it did.
+
+**Alternatives rejected.**
+
+- **Part only: `requires` must name the line's part.** A manifest that asks for "any board with GPIO" and lists the board it was built with would be refused for a need it states.
+- **Part, alternate or capability.** An alternate names a stand-in, not the line; counting it would let `requires` ask for the stand-in while the line's own part goes unread.
+- **A warning instead of a refusal.** The validator has no warnings; every rule beyond the schema refuses, and a warning nobody reads leaves the line unbought as before.

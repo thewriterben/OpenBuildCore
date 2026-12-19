@@ -291,10 +291,12 @@ class ShippedDataTests(unittest.TestCase):
         parts = validate.ROOT.parent / "OpenPartsCore"
         if not (parts / "data").exists():
             self.skipTest("OpenPartsCore not checked out alongside this repo")
+        provides = validate.load_provides(parts)
         ids, capabilities = validate.load_registry(parts)
+        self.assertEqual(ids, set(provides))
         failures = []
         for path in sorted((validate.ROOT / "data" / "projects").glob("*.json")):
-            failures.extend(validate.check_project(path, ids, capabilities))
+            failures.extend(validate.check_project(path, ids, capabilities, provides))
         failures.extend(
             validate.check_inventory(validate.ROOT / "example" / "inventory.json", ids)
         )

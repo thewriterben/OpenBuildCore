@@ -53,18 +53,27 @@ DIFFICULTIES = {"beginner", "intermediate", "advanced"}
 
 def load_registry(parts_dir: Path) -> tuple[set, set]:
     """Known part ids, and every capability any part provides."""
+    provides = load_provides(parts_dir)
+    return set(provides), set().union(*provides.values())
+
+
+def load_provides(parts_dir: Path) -> dict:
+    """Each known part id, with the capabilities that part provides."""
     data_dir = parts_dir / "data"
     if not data_dir.exists():
         raise SystemExit(f"OpenPartsCore data not found at {data_dir}; pass --parts")
-    ids, capabilities = set(), set()
+    provides = {}
     for path in sorted(data_dir.rglob("*.json")):
         entry = json.loads(path.read_text(encoding="utf-8"))
-        ids.add(entry["id"])
-        capabilities.update((entry.get("attributes") or {}).get("capabilities") or [])
-    return ids, capabilities
+        provides[entry["id"]] = frozenset(
+            (entry.get("attributes") or {}).get("capabilities") or [])
+    return provides
 
 
-def check_project(path: Path, ids: set, capabilities: set) -> list:
+def check_project(path: Path, ids: set, capabilities: set,
+                  provides: dict | None = None) -> list:
+    """Check one project file. A version 1 manifest also needs provides: each part id
+    with the capabilities it provides, as load_provides gives it."""
     errors = []
 
     def bad(message: str) -> None:
@@ -95,7 +104,7 @@ def check_project(path: Path, ids: set, capabilities: set) -> list:
             return [f"{path.name}: schema_version {_shown(version)} is {_json_type(version)}, "
                     "not an integer; this validator knows versions 0 and 1"]
         if version == 1:
-            return check_project_v1(path, project, duplicates, ids, capabilities)
+            return check_project_v1(path, project, duplicates, ids, capabilities, provides)
         if version != 0:
             return [f"{path.name}: schema_version {_shown(version)} is not a version this "
                     "validator knows (it knows 0 and 1); refusing rather than guessing "
@@ -508,6 +517,8 @@ V1_RULES_BEYOND_SCHEMA = (
     "Refs are unique across bom and printed_parts. Bom part ids and alternates "
     "resolve; an alternate is not its own line's part and does not repeat; a "
     "maker-part-number hint's value matches the part_number pattern.",
+    "A bom line that is not optional is named in requires, by its part or by a "
+    "capability its part provides (ADR-0021).",
     "A printed part has exactly one of model and file, and params only with a model. "
     "A model is named by its OpenDesignCore id, name/version, and a name without a "
     "version is refused; the id is checked for shape only, not against OpenDesignCore "
@@ -927,6 +938,7 @@ class _ManifestV1:
         self.declaration_rules(m)
         self.requirement_rules(m)
         bom_parts, printed = self.part_rules(m)
+        self.bom_need_rules(m)
         self.wiring_rules(m, bom_parts, printed)
         self.step_rules(m, set(bom_parts) | printed)
         self.safety_rules(m)
@@ -1064,6 +1076,35 @@ class _ManifestV1:
             if repeated:
                 self.bad(field, f"repeats {_listed(repeated)}")
         return bom_parts, printed
+
+    def bom_need_rules(self, m: dict) -> None:
+        """A bom line that is not optional is a need, so requires names it (ADR-0021).
+
+        requires is the list of needs and a bom line adds none (ADR-0009), so a
+        required line requires leaves out is never counted, never short and never
+        bought. It is named when requires lists its part, or a capability its
+        part provides; an alternate does not name it.
+        """
+        requirements = [r for r in _as_list(m.get("requires")) if isinstance(r, dict)]
+        # A field of the wrong type is refused by the structure check; it names nothing.
+        named_parts = {r.get("part_id") for r in requirements
+                       if isinstance(r.get("part_id"), str)}
+        named_capabilities = {r.get("capability") for r in requirements
+                              if isinstance(r.get("capability"), str)}
+        for index, line in enumerate(_as_list(m.get("bom"))):
+            if not isinstance(line, dict) or line.get("optional") is not False:
+                continue
+            part = line.get("part_id")
+            if not (isinstance(part, str) and part in self.ids):
+                continue  # an unknown or malformed part is already refused
+            if part in named_parts or named_capabilities & self.provides.get(part, frozenset()):
+                continue
+            ref = line.get("ref")
+            line_name = _shown(ref) if isinstance(ref, str) else "this line"
+            self.bad(f"bom[{index}]", f"{line_name} ({_shown(part)}) is not optional, but "
+                     "requires names neither the part nor a capability it provides, so the "
+                     "have-and-need answer never counts it, never reports it short and never "
+                     "buys it: name it in requires, or mark the line optional")
 
     def wiring_rules(self, m: dict, bom_parts: dict, printed: set) -> None:
         """Wires run between pins of bom parts, and a pin belongs to one net."""
@@ -1289,9 +1330,15 @@ class _ManifestV1:
 
 
 def check_project_v1(path: Path, project: dict, duplicates: list, ids: set,
-                     capabilities: set) -> list:
+                     capabilities: set, provides: dict | None) -> list:
     """Check a version 1 manifest: structure, rules across fields, then the content scan."""
+    if provides is None:
+        # Without it, a bom line met through a capability would be refused
+        # for want of data, not for anything in the manifest.
+        raise ValueError("a version 1 manifest is checked with provides: each part id "
+                         "with the capabilities it provides (load_provides)")
     manifest = _ManifestV1(path, ids, capabilities)
+    manifest.provides = provides
     for key in duplicates:
         manifest.bad("(document)", f"the key {_shown(key)} appears twice in one object; a "
                      "reader sees the first value and the parser keeps the last, so the file "
@@ -2792,7 +2839,8 @@ def main() -> int:
     if notice:
         print(notice, file=sys.stderr)
 
-    ids, capabilities = load_registry(args.parts)
+    provides = load_provides(args.parts)
+    ids, capabilities = set(provides), set().union(*provides.values())
     failures = []
 
     projects = sorted((ROOT / "data" / "projects").glob("*.json"))
@@ -2800,7 +2848,7 @@ def main() -> int:
         print("no projects found under data/projects", file=sys.stderr)
         return 1
     for path in projects:
-        failures.extend(check_project(path, ids, capabilities))
+        failures.extend(check_project(path, ids, capabilities, provides))
 
     if inventory.path.exists():
         failures.extend(check_inventory(inventory.path, ids))
