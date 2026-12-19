@@ -51,6 +51,12 @@ PROVIDES = {
     "electronic/placeholder-four-way-lead": frozenset(),
     "electronic/placeholder-display": frozenset(),
 }
+# Each fixture part whose record lists its pins, as validate.load_pins gives
+# it. The board and the lead list none, so their wire ends are unchecked.
+PINS = {
+    "electronic/placeholder-climate-sensor-breakout": ("VIN", "GND", "SDA", "SCL"),
+    "electronic/placeholder-display": ("VCC", "GND", "SDA", "SCL"),
+}
 
 DELETE = object()
 
@@ -102,7 +108,7 @@ class _Case(unittest.TestCase):
             document = document.encode("utf-8")
         path = self.folder / f"{name}.json"
         path.write_bytes(document)
-        return validate.check_project(path, IDS, CAPS, PROVIDES)
+        return validate.check_project(path, IDS, CAPS, PROVIDES, PINS)
 
     def assertRefused(self, errors, *fragments):
         """One error carries every fragment."""
@@ -164,7 +170,7 @@ class VersionSwitchTests(_Case):
             with self.subTest(project=path.name):
                 document = json.loads(path.read_text(encoding="utf-8"))
                 version = document["schema_version"]
-                errors = validate.check_project(path, set(), set(), {})
+                errors = validate.check_project(path, set(), set(), {}, {})
                 self.assertEqual([e for e in errors if "version" in e], [])
                 if path.stem in SHIPPED_AS_VERSION_0:
                     self.assertEqual(version, 0)
@@ -532,7 +538,7 @@ class StructureTests(_Case):
         # fit, and holds no parameters: the webcam's measurements are inputs
         # to the model run, not part of the catalogue entry.
         path = ROOT / "data" / "projects" / "webcam-stand.json"
-        self.assertAccepted(validate.check_project(path, set(), set(), {}))
+        self.assertAccepted(validate.check_project(path, set(), set(), {}, {}))
         stand = json.loads(path.read_text(encoding="utf-8"))
         self.assertIsNone(stand["bom"])
         self.assertIsNone(stand["wiring"])
@@ -710,6 +716,84 @@ class BomNeedTests(_Case):
         path.write_text(json.dumps(fixture()), encoding="utf-8")
         with self.assertRaises(ValueError):
             validate.check_project(path, IDS, CAPS)
+
+
+class WirePinTests(_Case):
+    """A wire end on a part whose record lists its pins names one of them (ADR-0023).
+
+    A part whose record lists no pins cannot be checked; its ends are counted
+    as unchecked, not refused and not guessed at.
+    """
+
+    def tally(self, document, pins=PINS) -> tuple:
+        path = self.folder / "env-monitor-modules.json"
+        path.write_text(json.dumps(document), encoding="utf-8")
+        counts = {}
+        errors = validate.check_project(path, IDS, CAPS, PROVIDES, pins, counts)
+        return errors, counts
+
+    def test_the_fixture_has_eight_ends_checked_and_eight_unchecked(self):
+        # The eight ends on U2 and U3 are on parts with pin lists; the eight
+        # on U1, the board, are not.
+        errors, counts = self.tally(fixture())
+        self.assertAccepted(errors)
+        self.assertEqual(counts, {"checked": 8, "unchecked": 8})
+
+    def test_a_pin_the_part_does_not_list_is_refused_with_its_pins(self):
+        self.refuses(
+            ("not a pin", changed((("wiring", 0, "to"), "U2.VCC")),
+             "wiring[0].to: ", '"U2.VCC"',
+             '"electronic/placeholder-climate-sensor-breakout" has no pin "VCC"',
+             'its pins are "VIN", "GND", "SDA", "SCL"'),
+            ("from side", changed((("wiring", 4, "from"), "U3.VIN"), (("wiring", 4, "to"), "U1.3V3")),
+             "wiring[4].from: ", 'has no pin "VIN"', 'its pins are "VCC", "GND", "SDA", "SCL"'))
+
+    def test_a_pin_named_in_another_case_is_refused_and_named(self):
+        # Pin names are unique without regard to case (OpenPartsCore ADR-0010),
+        # so the one it differs from is named; the manifest still says it.
+        self.refuses(
+            ("lower case", changed((("wiring", 0, "to"), "U2.vin")),
+             'has no pin "vin"', 'pin names match exactly; "VIN" differs only in case'))
+        errors = self.check(changed((("wiring", 0, "to"), "U2.VIX")))
+        self.assertFalse(any("differs only in case" in error for error in errors), errors)
+
+    def test_an_end_on_a_part_without_a_pin_list_is_counted_not_refused(self):
+        errors, counts = self.tally(changed((("wiring", 0, "from"), "U1.NOT_A_PIN"),
+                                            (("wiring", 4, "from"), "U1.NOT_A_PIN")))
+        self.assertAccepted(errors)
+        self.assertEqual(counts, {"checked": 8, "unchecked": 8})
+
+    def test_with_no_part_listing_pins_every_end_is_unchecked(self):
+        errors, counts = self.tally(fixture(), pins={})
+        self.assertAccepted(errors)
+        self.assertEqual(counts, {"checked": 0, "unchecked": 16})
+
+    def test_a_refused_end_is_counted_as_checked(self):
+        errors, counts = self.tally(changed((("wiring", 0, "to"), "U2.VCC")))
+        self.assertRefused(errors, 'has no pin "VCC"')
+        self.assertEqual(counts, {"checked": 8, "unchecked": 8})
+
+    def test_ends_that_name_no_bom_line_are_not_counted(self):
+        document = fixture()
+        document["wiring"].append({"net": "GND", "from": "U1.GND", "to": "U9.GND"})
+        document["wiring"].append({"net": "SDA", "from": "U2.SDA", "to": "CASE.SDA"})
+        errors, counts = self.tally(document)
+        self.assertRefused(errors, "names no bom line")
+        self.assertRefused(errors, "a printed part, which has no pins")
+        self.assertEqual(counts, {"checked": 9, "unchecked": 9})
+
+    def test_a_version_1_manifest_is_not_checked_without_pins(self):
+        path = self.folder / "env-monitor-modules.json"
+        path.write_text(json.dumps(fixture()), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            validate.check_project(path, IDS, CAPS, PROVIDES)
+
+    def test_pins_of_reads_a_record_in_its_order(self):
+        record = {"id": "electronic/x", "module": {"pins": [
+            {"name": "VIN", "functions": ["power_in"]}, {"name": "GND", "functions": ["ground"]}]}}
+        self.assertEqual(validate.pins_of(record), ("VIN", "GND"))
+        self.assertIsNone(validate.pins_of({"id": "boards/x"}))
+        self.assertIsNone(validate.pins_of({"id": "electronic/x", "module": None}))
 
 
 class BomCountTests(_Case):

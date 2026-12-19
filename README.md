@@ -374,7 +374,7 @@ The time and the name are given on the command line, and the clock is never read
 - **Suggestions** for a missing capability are found by **searching the registry**, so they improve as the registry grows. No hand-maintained lists.
 - **Machines** (`example/machines.json`) are owned state like inventory, with fields named to match Project BINGO's machine record so one can be handed to a node without translation. Every capability needs a citation; a throughput needs a `how_measured`. Each machine says which version of the record it is: version 1 adds the skew and the fit record, and a version 0 record is still read as version 0.
 
-`python scripts/validate.py` checks all three, and refuses a machine whose rate has no method attached, a fit measurement with no method or no date, and a field the machine's version of the record does not have.
+`python scripts/validate.py` checks all three, and refuses a machine whose rate has no method attached, a fit measurement with no method or no date, and a field the machine's version of the record does not have. A wire end must name a pin its part's record lists, where the record lists them; it then prints how many wire ends it checked that way and how many it could not, because the part's record lists no pins (ADR-0023).
 
 ## Where it sits
 

@@ -4,11 +4,15 @@ A validator that never rejects anything reports "all valid" forever and reads
 as coverage while providing none. Same lesson as OpenCircuitCore ADR-0006:
 prove it fires.
 """
+import contextlib
+import io
 import json
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import validate  # noqa: E402
@@ -292,11 +296,14 @@ class ShippedDataTests(unittest.TestCase):
         if not (parts / "data").exists():
             self.skipTest("OpenPartsCore not checked out alongside this repo")
         provides = validate.load_provides(parts)
+        pins = validate.load_pins(parts)
         ids, capabilities = validate.load_registry(parts)
         self.assertEqual(ids, set(provides))
-        failures = []
+        self.assertLessEqual(set(pins), ids)
+        failures, counts = [], {}
         for path in sorted((validate.ROOT / "data" / "projects").glob("*.json")):
-            failures.extend(validate.check_project(path, ids, capabilities, provides))
+            failures.extend(
+                validate.check_project(path, ids, capabilities, provides, pins, counts))
         failures.extend(
             validate.check_inventory(validate.ROOT / "example" / "inventory.json", ids)
         )
@@ -304,6 +311,24 @@ class ShippedDataTests(unittest.TestCase):
             validate.check_machines(validate.ROOT / "example" / "machines.json")
         )
         self.assertEqual(failures, [])
+        # Only env-monitor-modules has wiring. Its sensor and display list
+        # their pins; its board does not (ADR-0023).
+        self.assertEqual(counts, {"checked": 8, "unchecked": 8})
+
+    def test_the_command_prints_the_wire_end_counts(self):
+        parts = validate.ROOT.parent / "OpenPartsCore"
+        if not (parts / "data").exists():
+            self.skipTest("OpenPartsCore not checked out alongside this repo")
+        out, err = io.StringIO(), io.StringIO()
+        environ = {key: value for key, value in os.environ.items() if key != "OBC_STORE"}
+        with mock.patch.dict(os.environ, environ, clear=True), \
+                mock.patch.object(sys, "argv", ["validate.py", "--parts", str(parts)]), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = validate.main()
+        self.assertEqual(code, 0, out.getvalue())
+        self.assertIn("all valid", out.getvalue())
+        self.assertIn("wire ends: 8 checked against their part's pin list, 8 unchecked "
+                      "(the part's record lists no pins)", out.getvalue())
 
 
 if __name__ == "__main__":
