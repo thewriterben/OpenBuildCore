@@ -37,6 +37,7 @@ import advisor  # noqa: E402
 import machines as machines_lib  # noqa: E402
 import plan_build  # noqa: E402
 import store  # noqa: E402
+import validate  # noqa: E402
 from test_store import environment, load_server  # noqa: E402
 
 FIXTURE = ROOT / "tests" / "fixtures" / "env-monitor-modules.json"
@@ -109,7 +110,7 @@ def codes(result: dict) -> list:
     return [decline["code"] for decline in result["declined"]]
 
 
-BUILD_KEYS = ("have_and_need", "to_buy", "tools", "skills", "print", "hazards")
+BUILD_KEYS = ("have_and_need", "to_buy", "tools", "skills", "print", "hazards", "wiring")
 
 
 @contextlib.contextmanager
@@ -501,6 +502,71 @@ class PreviewContentTests(WithSpec):
         self.assertIn("DECLINED", declined)
         self.assertIn("'weapons.firearm'", declined)
         self.assertNotIn("to buy", declined)
+
+
+SENSOR = "electronic/placeholder-climate-sensor-breakout"
+
+
+class WiringTests(WithSpec):
+    """The preview's wiring block (ADR-0028)."""
+
+    def with_pins(self, part_id, names):
+        registry = fixture_registry()
+        registry[part_id]["module"] = {"pins": [{"name": name} for name in names]}
+        return registry
+
+    def test_each_wire_is_shown_with_its_net_and_both_ends(self):
+        wiring = self.preview(declaring(["none"]))["wiring"]
+        self.assertEqual(wiring["status"], "recorded")
+        shipped = fixture()["wiring"]
+        self.assertEqual([(w["net"], w["from"]["end"], w["to"]["end"]) for w in wiring["wires"]],
+                         [(w["net"], w["from"], w["to"]) for w in shipped])
+        first = wiring["wires"][0]
+        self.assertEqual(first["from"], {"end": "U1.3V3", "ref": "U1", "pin": "3V3",
+                                         "part_id": "boards/placeholder-development-board",
+                                         "checked": False})
+        self.assertEqual(first["to"]["part_id"], SENSOR)
+
+    def test_an_end_is_checked_only_when_its_parts_record_lists_pins(self):
+        result = plan_build.preview(declaring(["none"]), {},
+                                    self.with_pins(SENSOR, ["VIN", "GND", "SDA", "SCL"]),
+                                    None, self.spec, as_of=AS_OF, max_age_days=MAX_AGE)
+        wiring = result["wiring"]
+        self.assertEqual(wiring["counts"], {"checked": 4, "unchecked": 12})
+        for wire in wiring["wires"]:
+            for end in (wire["from"], wire["to"]):
+                self.assertEqual(end["checked"], end["ref"] == "U2", end)
+        self.assertEqual(self.preview(declaring(["none"]))["wiring"]["counts"],
+                         {"checked": 0, "unchecked": 16})
+
+    def test_the_counts_are_the_validators(self):
+        registry = self.with_pins(SENSOR, ["VIN", "GND", "SDA", "SCL"])
+        path = self.write(json.dumps(declaring(["none"])), "env-monitor-modules.json")
+        counts = {}
+        pins = {pid: validate.pins_of(entry) for pid, entry in registry.items()}
+        provides = {pid: frozenset(advisor.capabilities_of(entry))
+                    for pid, entry in registry.items()}
+        self.assertEqual(validate.check_project(path, set(registry),
+                                                set().union(*provides.values()), provides,
+                                                pins, counts), [])
+        result = plan_build.preview(declaring(["none"]), {}, registry, None, self.spec,
+                                    as_of=AS_OF, max_age_days=MAX_AGE)
+        self.assertEqual(result["wiring"]["counts"], counts)
+
+    def test_a_null_wiring_names_none_and_a_version_0_manifest_records_none(self):
+        self.assertEqual(self.preview(declaring(["none"], wiring=None))["wiring"],
+                         {"status": "none_named", "reason": "the manifest's wiring is null"})
+        self.assertEqual(self.preview(version_0(), from_catalogue=True)["wiring"]["status"],
+                         "not_recorded")
+
+    def test_the_text_gives_the_counts_the_unlisted_parts_and_every_wire(self):
+        text = plan_build.render(self.preview(declaring(["none"])))
+        self.assertIn("wiring: 8 wires; 0 ends checked against a pin list, 16 unchecked", text)
+        self.assertIn("no pin list for: U1 (boards/placeholder-development-board), "
+                      f"U2 ({SENSOR}), U3 (electronic/placeholder-display)", text)
+        self.assertIn("    SDA: U1.SDA -> U2.SDA", text)
+        self.assertIn("wiring: none_named: the manifest's wiring is null",
+                      plan_build.render(self.preview(declaring(["none"], wiring=None))))
 
 
 class PreviewFileTests(WithSpec):

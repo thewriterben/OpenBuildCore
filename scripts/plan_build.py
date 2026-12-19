@@ -309,6 +309,34 @@ def printing_of(project: dict, result: dict) -> dict:
     }
 
 
+def wiring_of(project: dict, registry: dict) -> dict:
+    """The manifest's wires, each end with the part its ref names, and the counts.
+
+    An end is "checked" when that part's record lists its pins, so the
+    validator has held the end to one of them; otherwise it is unchecked: the
+    pin is the manifest's word, which nobody has compared with a record
+    (ADR-0023). The counts are the ones the validator keeps for the same ends.
+    """
+    if advisor.manifest_version(project) == 0:
+        return _not_recorded("a version 0 manifest has no wiring field")
+    wiring = project.get("wiring")
+    if wiring is None:
+        return {"status": "none_named", "reason": "the manifest's wiring is null"}
+    parts = {line["ref"]: line["part_id"] for line in project.get("bom") or []}
+    counts = {"checked": 0, "unchecked": 0}
+
+    def end_of(end: str) -> dict:
+        ref, pin = end.split(".", 1)
+        part = parts[ref]
+        checked = part in registry and validate.pins_of(registry[part]) is not None
+        counts["checked" if checked else "unchecked"] += 1
+        return {"end": end, "ref": ref, "pin": pin, "part_id": part, "checked": checked}
+
+    wires = [{"net": wire["net"], "from": end_of(wire["from"]), "to": end_of(wire["to"])}
+             for wire in wiring]
+    return {"status": "recorded", "wires": wires, "counts": counts}
+
+
 def _declined(project_id, name, refusal: dict, declines: list) -> dict:
     return {"preview": "plan-build", "project": project_id, "name": name,
             "status": "declined", "declined": declines, "refusal": refusal}
@@ -375,6 +403,7 @@ def preview(project: dict, owned: dict, registry: dict, machines: list | None,
         "skills": names_of(project, "skills"),
         "print": printing_of(project, result),
         "hazards": hazards_of(project),
+        "wiring": wiring_of(project, registry),
     }
 
 
@@ -464,9 +493,11 @@ def preview_swapped(project_id: str, ref: str, alternate: str, parts_dir: Path,
 
     The manifest is the one catalogue_manifest finds, swapped as swap_part.py
     swaps it and never written; it is previewed as the catalogue's (ADR-0026).
-    The result carries a `swap` block: ref, from, to and basis. A refused swap
-    is a declined preview (`swap-refused`, with swap_part's reasons), whose
-    block has from and basis null. Raises
+    The result carries a `swap` block: ref, from, to, basis, and pins, where
+    each wired pin of the line's part went on the alternate, as
+    validate.alternate_pin_map maps it (ADR-0028). A refused swap is a declined
+    preview (`swap-refused`, with swap_part's reasons), whose block has from,
+    basis and pins null. Raises
     ValueError for an id the catalogue does not hold. registry is what
     advisor.load_registry(parts_dir) gives: the swap is checked against
     parts_dir and the preview against registry, so the two must agree.
@@ -474,7 +505,7 @@ def preview_swapped(project_id: str, ref: str, alternate: str, parts_dir: Path,
     import swap_part  # here, not above: swap_part imports this module
 
     path = catalogue_manifest(project_id)
-    swap = {"ref": ref, "from": None, "to": alternate, "basis": None}
+    swap = {"ref": ref, "from": None, "to": alternate, "basis": None, "pins": None}
     original = path.read_text(encoding="utf-8")
     try:
         text = swap_part.swap_text(path, original, ref, alternate, parts_dir)
@@ -489,6 +520,12 @@ def preview_swapped(project_id: str, ref: str, alternate: str, parts_dir: Path,
         swap["from"] = next(line["part_id"] for line in json.loads(original)["bom"]
                             if line["ref"] == ref)
         swap["basis"] = SWAP_BASIS
+        # swap_text has refused any wired pin that does not map to one pin, so
+        # every row here is "mapped".
+        swap["pins"] = [{"pin": row["pin"], "to": row["to"], "net": row["net"]}
+                        for row in validate.alternate_pin_map(
+                            json.loads(original), validate.load_pin_functions(parts_dir))
+                        if row["ref"] == ref and row["alternate"] == alternate]
         result = preview_file(path, owned, registry, machines, spec_path, as_of=as_of,
                               max_age_days=max_age_days, from_catalogue=True,
                               estimated=estimated, probably_have=probably_have, text=text)
@@ -504,6 +541,8 @@ def render(result: dict) -> str:
         if swap["from"]:
             out.append(f"  swapped: {swap['ref']} {swap['from']} -> {swap['to']}")
             out.append(f"    {swap['basis']}")
+            out.append(f"    {swap['ref']} pins: " + (", ".join(
+                f"{row['pin']} -> {row['to']}" for row in swap["pins"]) or "none wired"))
         else:
             # As typed, so quoted as the validator quotes a value: ASCII and short.
             out.append(f"  swap asked: {validate._shown(swap['ref'])} -> "
@@ -560,6 +599,20 @@ def render(result: dict) -> str:
         out.append(f"  hazards: level {hazards['level']}; project: {listed(hazards['project'])}")
         for step in hazards["steps"]:
             out.append(f"    step {step['n']}: {listed(step['hazards'])}: {step['text']}")
+    wiring = result["wiring"]
+    if wiring["status"] != "recorded":
+        out.append(f"  wiring: {wiring['status']}: {wiring['reason']}")
+    else:
+        counts = wiring["counts"]
+        out.append(f"  wiring: {len(wiring['wires'])} wires; {counts['checked']} ends checked "
+                   f"against a pin list, {counts['unchecked']} unchecked")
+        unlisted = sorted({(end["ref"], end["part_id"]) for wire in wiring["wires"]
+                           for end in (wire["from"], wire["to"]) if not end["checked"]})
+        if unlisted:
+            out.append("    no pin list for: " + ", ".join(f"{ref} ({part})"
+                                                        for ref, part in unlisted))
+        for wire in wiring["wires"]:
+            out.append(f"    {wire['net']}: {wire['from']['end']} -> {wire['to']['end']}")
     return "\n".join(out)
 
 
