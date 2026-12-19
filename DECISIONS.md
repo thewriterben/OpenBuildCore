@@ -568,3 +568,28 @@ Not in this change: an MCP tool, and any wiring into Oh-Ben-Claw; a record of wh
 - **Write the inventory in place.** A run that stopped part way would leave a file that is neither inventory.
 - **An undo that is a reverse proposal.** The inverse of each change would be worked out and laid over the inventory: a second computation that has to agree with the first, and one that gives the content back but not the bytes. The kept copy gives both.
 - **An MCP tool now.** An approval in Telegram could not show a long proposal, and in enforce mode the taint check would refuse the confirmation; both want a design of their own.
+
+---
+
+## ADR-0018 — A new store starts with an empty version 1 inventory
+
+**Date:** 2026-12-18
+**Status:** accepted. `store.py init` now writes a version 1 inventory with no items, so a store it makes takes a proposal. This amends ADR-0015 and ADR-0017, which say `init` still writes version 0; their texts are left as they were. Nothing converts a version 0 inventory already in a store.
+
+**Context.** Only a version 1 inventory takes a proposal (ADR-0016), and the inventory an apply writes must already be version 1 (ADR-0017). ADR-0015 left `store.py init` writing `{"schema_version": 0, "items": []}`, so a new store refused every proposal, in the preview and in the apply, until a person copied a version 1 inventory over the one `init` wrote, as the README told them to. No test applied a proposal to the inventory `init` writes: the one test that tried checked that it was refused, and the tests that apply one write their own inventory over it first.
+
+**Decision.**
+
+- **`init` writes `{"schema_version": 1, "owner": null, "note": null, "items": null}`.** Version 1 writes every field out and refuses an empty array in favour of `null` (ADR-0015), so the validator refuses `"items": []` and refuses a file without `owner` or `note`. A new store knows neither, and `init` writes no owner (ADR-0013). The file is written as an apply writes an inventory (ADR-0017), so the two give the same bytes for the same document.
+- **The marker stays at version 0.** It tells a store from a folder that merely exists (ADR-0013). This change adds no file to a store, and the inventory names its own version.
+- **Nothing converts a version 0 inventory.** One already in a store stays as it is: the readers take it as before, and a proposal still refuses it.
+
+**Consequences.** A test makes a store with `init`, then previews, applies and undoes a proposal on it, and the undo leaves the inventory's bytes as `init` wrote them. A second test adds a line and then removes it, which leaves the same bytes, because an apply writes an inventory with no lines as `init` does. The README's walk-through still copies `example/inventory.v1.json` into the new store, because the example proposal was made against that file. The MCP server's `inventory` tool reports a new store's `schema_version` as 1 where it reported 0; its lists are empty either way. The test that a version 0 inventory is refused now writes by hand the document `init` wrote before this change.
+
+Not in this change: a converter from version 0; any change to `schema/inventory.schema.json`, `example/inventory.json`, the marker, `export` or `restore`.
+
+**Alternatives rejected.**
+
+- **A converter from version 0.** A version 1 line that names a part must give a confidence class and a count method, and the validator refuses `null` for either, while a version 0 line has no field for either (ADR-0015). A converter would have to make both claims for every line it converts. It would also be the first code besides an apply and its undo to rewrite an inventory already in a store (ADR-0017).
+- **An option on `init` to write version 0.** A store made with it could take no proposal, and the tests that want a version 0 inventory in a store write one by hand.
+- **Raising the marker to version 1.** `store.py` has refused a marker version it does not know since it was added, so every earlier copy of it would refuse a new store, though a new store holds the same two files as before.

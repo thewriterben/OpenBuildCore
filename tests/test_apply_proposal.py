@@ -285,8 +285,11 @@ class ProposalTest(_Case):
         self.assertRefusedAsFound(self.apply, "make the proposal again")
 
     def test_a_version_0_inventory_is_refused(self):
+        # As in a store made before init wrote version 1 (ADR-0018).
         self.folder = self.tmp / "version-0"
         store.init(self.folder)
+        (self.folder / "inventory.json").write_bytes(
+            json.dumps({"schema_version": 0, "items": []}).encode("utf-8"))
         self.assertRefusedAsFound(self.apply, "inventory.json: is a version 0 inventory")
 
 
@@ -846,6 +849,53 @@ class CommandTest(_Case):
         self.assertEqual(text.splitlines()[-1],
                          "  python scripts/apply_proposal.py apply <proposal file> --confirm "
                          + self.sha)
+
+
+class NewStoreTest(unittest.TestCase):
+    """A store exactly as `store.py init` leaves it takes a proposal (ADR-0018).
+
+    No other test applies a proposal to the inventory init made: the ones that
+    apply write their own over it first.
+    """
+
+    def setUp(self):
+        made = tempfile.TemporaryDirectory()
+        self.addCleanup(made.cleanup)
+        self.tmp = Path(made.name).resolve()
+        self.folder = self.tmp / "store"
+        store.init(self.folder)
+        self.live = self.folder / "inventory.json"
+        self.new = self.live.read_bytes()
+
+    def write_proposal(self, name: str, *changes) -> tuple:
+        """A proposal over the inventory as it is now: its path and its SHA-256."""
+        doc = proposal(*changes, inventory_sha256=sha256(self.live.read_bytes()))
+        data = json.dumps(doc, indent=2).encode("utf-8")
+        path = self.tmp / name
+        path.write_bytes(data)
+        return path, sha256(data)
+
+    def test_a_proposal_is_previewed_applied_and_undone(self):
+        path, sha = self.write_proposal("add.json", add())
+        shown = proposal_lib.preview(path, self.live, REGISTRY)
+        self.assertEqual(shown["status"], "preview", shown)
+        self.assertEqual(proposal_lib.render(shown).splitlines()[-1],
+                         "  python scripts/apply_proposal.py apply <proposal file> --confirm "
+                         + sha)
+        applied = apply_proposal.apply(self.folder, path, sha, IDS, AT)
+        self.assertEqual(applied["status"], "applied", applied)
+        self.assertEqual(json.loads(self.live.read_bytes())["items"], [item()])
+        undone = apply_proposal.undo(self.folder, IDS, sha256(self.live.read_bytes()), AT)
+        self.assertEqual(undone["status"], "undone", undone)
+        self.assertEqual(self.live.read_bytes(), self.new)
+
+    def test_taking_out_the_last_line_leaves_the_bytes_init_wrote(self):
+        # An apply writes no lines as null, in the layout init writes.
+        for name, made in (("add.json", add()), ("remove.json", remove())):
+            path, sha = self.write_proposal(name, made)
+            result = apply_proposal.apply(self.folder, path, sha, IDS, AT)
+            self.assertEqual(result["status"], "applied", result)
+        self.assertEqual(self.live.read_bytes(), self.new)
 
 
 class WritesTest(_Case):

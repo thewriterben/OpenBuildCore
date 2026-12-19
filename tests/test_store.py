@@ -212,7 +212,7 @@ class InitTests(_Case):
     def test_it_copies_no_example_record_in(self):
         folder = self.new_store()
         self.assertEqual(json.loads((folder / "inventory.json").read_text(encoding="utf-8")),
-                         {"schema_version": 0, "items": []})
+                         {"schema_version": 1, "owner": None, "note": None, "items": None})
         self.assertEqual(advisor.load_inventory(folder / "inventory.json", {}), {})
         self.assertFalse((folder / "machines.json").exists())
         text = "".join(data.decode("utf-8") for data in files_under(folder).values())

@@ -208,11 +208,16 @@ def init(folder: Path) -> list:
     Empty means empty: the inventory has no items and there is no machines
     file, which every reader already takes as "no machines declared"
     (ADR-0005). No example record is copied in.
+
+    The inventory is version 1, the one version a proposal is applied to
+    (ADR-0018). Version 1 writes every field out, and null in place of an
+    empty list (ADR-0015); a new store knows no owner and no note.
     """
     _require_empty_or_absent(folder, "create a store in")
     folder.mkdir(parents=True, exist_ok=True)
     _write_json(folder / MARKER, {"schema_version": 0, "kind": MARKER_KIND})
-    _write_json(folder / STORE_FILE["inventory"], {"schema_version": 0, "items": []})
+    _write_json(folder / STORE_FILE["inventory"],
+                {"schema_version": 1, "owner": None, "note": None, "items": None})
     return [folder / MARKER, folder / STORE_FILE["inventory"]]
 
 
