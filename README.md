@@ -55,6 +55,8 @@ Shopping list (assuming you build them one at a time):
 
 `--simultaneous` if you want them all to exist at once — then the same list says **3x**, because shortfalls sum instead of parts being reused between builds. The basis is always stated, never assumed (ADR-0004). `--for a,b` shops for chosen projects only.
 
+To see which project is nearest to built, `advisor.py what-should-i-build` ranks them all: ready ones first, then fewest lines missing, fewest units short and most of your inventory used, each line showing the values it was ranked by (ADR-0033).
+
 Also: `advisor.py inventory`, `advisor.py gaps <project-id>`, and `--json` on any command.
 
 With a version 1 inventory (ADR-0015) every matcher answer says what it rests on (ADR-0020). An estimated count (weighed, read from a label, guessed from a picture) still satisfies a requirement, so `buildable` is as it was, but each entry of `allocated` carries `qty_estimated`, how many of its units rest on an estimate, and the result carries `rests_on_estimate`. Counted units are taken first, so units rest on an estimate only once a part's counted units run out across the project. The printed view says so under the line (`an estimate, not a count`) and under the project (`buildable if the estimates hold` when it is buildable, otherwise `some of the units it uses are an estimate, not a count`). A gap carries `probably_have`, the inferred parts that would meet it, and the printed view names them as `probably have ... (inferred, not counted)`: they are never allocated and never make a project buildable. A version 0 inventory gets none of these keys and prints what it always printed, and the shopping list and the sourcing files are the same either way.

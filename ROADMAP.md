@@ -16,7 +16,7 @@
 - [ ] **Measure a K2 Plus throughput.** The envelope is now sourced; the throughput is not, so the machine Benji owns still answers "requires slicing" for every time question. Needs one timed print and an honest `how_measured`.
 - [ ] Reserve the slicer's purge/wipe region in the fit check. `printable_area` is the full bed; a part filling it exactly may still fail in the slicer. Currently noted in the machine record rather than modelled.
 - [ ] Live pricing on the shopping list, keyed by part id (distributor APIs)
-- [ ] "What should I build?" ranking — order buildable projects by how much of the inventory they use, or by fewest missing parts
+- [x] "What should I build?" ranking — order buildable projects by how much of the inventory they use, or by fewest missing parts. Fewest missing first, inventory used as a tie-break (ADR-0033) (2026-12-20)
 - [ ] Inventory capture assist: photograph a drawer, identify parts (ClawCam-adjacent vision already exists in the ecosystem)
 
 ## Not yet

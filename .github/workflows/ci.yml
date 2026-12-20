@@ -100,6 +100,7 @@ jobs:
         working-directory: OpenBuildCore
         run: |
           python scripts/advisor.py what-can-i-build
+          python scripts/advisor.py what-should-i-build
           python scripts/advisor.py shopping-list
           python scripts/machines.py list
 

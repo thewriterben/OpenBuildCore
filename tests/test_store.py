@@ -736,7 +736,8 @@ class ServerTests(_Case):
         self.assertEqual(len(answers["inventory"]["items"]), 6)
         self.assertEqual(answers["list_machines"]["machines"], EXAMPLE_MACHINES)
         self.assertEqual(len(answers["can_print"]["machines"]), 3)
-        self.assertEqual(set(answers["what_can_i_build"]), {"data_source", "results"})
+        self.assertEqual(set(answers["what_can_i_build"]),
+                         {"data_source", "results", "ranking"})
         self.assertEqual(set(answers["inventory"]["data_source"]),
                          {"inventory", "example_data", "note"})
         self.assertEqual(set(answers["shopping_list"]["data_source"]),
