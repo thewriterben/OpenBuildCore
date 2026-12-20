@@ -93,8 +93,9 @@ class SwappedPreviewTests(SiblingsTestCase):
         self.assertNotIn("swap", shipped)
         self.assertEqual(set(swapped) - set(shipped), {"swap"})
         differ = sorted(key for key in shipped if swapped[key] != shipped[key])
-        # i2c: U2 is read on the alternate's data pin (ADR-0034).
-        self.assertEqual(differ, ["have_and_need", "i2c", "to_buy", "wiring"])
+        # i2c: U2 is read on the alternate's data pin (ADR-0034); voltage: on
+        # the alternate's pins and their ranges (ADR-0037).
+        self.assertEqual(differ, ["have_and_need", "i2c", "to_buy", "voltage", "wiring"])
 
     def test_the_wiring_shows_each_moved_end_on_its_new_pin(self):
         swapped, shipped = self.swapped()["wiring"], self.unswapped()["wiring"]

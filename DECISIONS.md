@@ -1054,3 +1054,28 @@ Not in this change: the board's end of a clock is not read, as for the data (Ope
 - **A split whenever the clocks are on more than one net.** It flags a module with two ports on each of its buses, though each is wired right.
 - **New kinds in `flags`.** One list would mix wiring faults with address ones, and "no clash" would need rewording.
 - **Compare each module's clock with the board's.** The board's record lists no pins, so its clock pin is not known.
+
+## ADR-0037 — the build preview flags a net whose pins share no voltage
+
+**Date:** 2026-12-20
+**Status:** accepted. `plan_build.voltage_of` gives the preview a `voltage` block, so `scripts/plan_build.py`, the MCP tool `plan_build` and a swapped preview all carry it. Nothing is refused. This is the check of a wire's two ends against each other that ADR-0032 left out; ADR-0032's text is left as it was.
+
+**Context.** ADR-0032 compares a swapped pin's range with that of the pin it replaces, never with the other pins on its net. A wire joins its two ends, so every pin on a net is at one voltage. OpenPartsCore's module records give each pin a voltage domain, a range `min_v` to `max_v`; ground and no_connect pins carry none. When the ranges of the pins on a net hold no voltage in common, no one voltage on the net is in every pin's range. What the board feeds a net is not known: a board's record lists no pins (OpenPartsCore ADR-0010).
+
+**Decision.**
+
+- **A range for each net.** `voltage` has `status` "recorded" and `nets`: each net the wiring makes, in the order the wires first name them, with `pins`, each end on it whose record gives its pin a domain, in the order the wires first name them, with its `end`, `part_id` and `range`, `[min_v, max_v]` (`validate.pin_domains_of`); and `shared`, the highest `min_v` to the lowest `max_v`, null when those do not meet or when no pin states a range. A version 0 manifest gives `not_recorded` and a null wiring `none_named`, as for the wiring.
+- **Only no shared voltage is flagged (Benji's choice).** `flag` is "no shared voltage" when the pins' ranges hold no voltage in common, and null otherwise. A shared range of one voltage, such as 3.3 V, is not flagged: the build can meet it, and ADR-0032 already flags a swapped pin whose range is narrower.
+- **The stated pins are judged and the rest named (Benji's choice).** `not_stated` names each end whose record gives its pin no domain, and `unread` each ref whose part has no record or lists no pins, as the board's does. Neither is judged, so a net with one stated pin takes that pin's range and is never flagged.
+- **The text shows a flag only (Benji's choice).** The text view prints one line for each flagged net, after the I2C block and before the wiring: "voltage: NET: no voltage is in every pin's range:", each stated pin's end and range, and the refs not read. A preview with no flag prints nothing for the block, so its text is unchanged; the JSON carries every net.
+- **A flag refuses nothing,** as for the addresses (ADR-0034) and a swapped pin's range (ADR-0032).
+
+**Consequences.** In `env-monitor-modules`, U2 and U3 share 3 to 5 V on each of `3V3`, `SDA1` and `SCL1`; `GND` has no range, with both modules' GND not stated; the board U1 is not read on any net. No net is flagged, so the text preview is unchanged. Swapping U2 for the SparkFun BME280 makes the shared range 3 to 3.6 V, and swapping U3 for the SparkFun OLED 3.3 V; neither is flagged. `tests/test_net_voltage.py` holds the block, the flag, a range met at one voltage, the not stated and unread pins, the text, and the shipped and swapped nets; `tests/test_plan_build_swap.py` that a swap changes the block.
+
+Not in this change: the voltage the board feeds a net, which waits for a board record with pins; net names, such as `3V3`, are not read as voltages.
+
+**Alternatives rejected.**
+
+- **Print every net's range.** The shipped text preview would gain lines that say nothing is wrong.
+- **Judge only nets where every end states a range.** The board's end is not read on any net of the shipped project, so nothing would be judged.
+- **Flag a shared range of one voltage too.** It fires on a swap the build can meet, where ADR-0032 already flags the narrower pin.
