@@ -111,7 +111,8 @@ def codes(result: dict) -> list:
     return [decline["code"] for decline in result["declined"]]
 
 
-BUILD_KEYS = ("have_and_need", "to_buy", "tools", "skills", "print", "hazards", "wiring")
+BUILD_KEYS = ("have_and_need", "to_buy", "tools", "skills", "print", "hazards", "wiring",
+              "i2c")
 
 
 @contextlib.contextmanager

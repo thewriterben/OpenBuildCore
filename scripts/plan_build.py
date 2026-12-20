@@ -338,6 +338,108 @@ def wiring_of(project: dict, registry: dict) -> dict:
             "diagram": diagram_of(wires)}
 
 
+def i2c_of(project: dict, registry: dict) -> dict:
+    """The I2C buses the manifest's wiring makes, each module on them with the
+    address it should answer on, and each pair that can clash (ADR-0034).
+
+    A bus is a net that a wired pin whose record gives it the function i2c_sda
+    is on; the modules on it are the refs with such a pin there, in the order
+    the wires first name them. A board's record lists no pins (OpenPartsCore
+    ADR-0010), so a board is never one of them. Each module carries its
+    record's `module.i2c`: `addresses`, every address it can answer on, and
+    `default`, the one with nothing strapped; both are None when the record
+    states none. Which address a module is strapped to is in no record, so the
+    default is the address a scan of the bus should find. `unread` names each
+    other ref wired to the bus's net whose part has no record or lists no pins,
+    as the board's does: whether it answers on the bus is not known.
+
+    Each pair of modules on a bus is flagged "clash" when their defaults are the
+    same, so they collide with nothing strapped, and "could clash" when the
+    defaults differ or one is not stated but their addresses overlap, so
+    strapping could make them collide (Benji's choice of the two levels). A flag
+    refuses nothing.
+    """
+    if advisor.manifest_version(project) == 0:
+        return _not_recorded("a version 0 manifest has no wiring field")
+    wiring = project.get("wiring")
+    if wiring is None:
+        return {"status": "none_named", "reason": "the manifest's wiring is null"}
+    parts = {line["ref"]: line["part_id"] for line in project.get("bom") or []}
+    buses, unlisted = {}, {}
+    for wire in wiring:
+        for end in (wire["from"], wire["to"]):
+            ref, pin = end.split(".", 1)
+            record = registry.get(parts[ref])
+            functions = validate.pin_functions_of(record) if record else None
+            if not functions:
+                unlisted.setdefault(wire["net"], {}).setdefault(ref, None)
+            if not functions or "i2c_sda" not in functions.get(pin, ()):
+                continue
+            i2c = record["module"].get("i2c")
+            buses.setdefault(wire["net"], {}).setdefault(ref, {
+                "ref": ref, "pin": pin, "part_id": parts[ref],
+                "addresses": sorted(i2c["addresses_7bit"]) if i2c else None,
+                "default": i2c.get("default_7bit") if i2c else None,
+            })
+    return {"status": "recorded", "buses": [
+        {"net": net, "modules": list(modules.values()),
+         "flags": address_flags(list(modules.values())),
+         "unread": list(unlisted.get(net, {}))}
+        for net, modules in buses.items()]}
+
+
+def address_flags(modules: list) -> list:
+    """Each pair of modules on one bus that can clash, as i2c_of describes."""
+    flags = []
+    for i, first in enumerate(modules):
+        for second in modules[i + 1:]:
+            refs = [first["ref"], second["ref"]]
+            if first["default"] is not None and first["default"] == second["default"]:
+                flags.append({"refs": refs, "flag": "clash",
+                              "addresses": [first["default"]]})
+                continue
+            shared = sorted(set(first["addresses"] or ()) & set(second["addresses"] or ()))
+            if shared:
+                flags.append({"refs": refs, "flag": "could clash", "addresses": shared})
+    return flags
+
+
+def _hex(address: int) -> str:
+    return f"0x{address:02X}"
+
+
+def i2c_lines(i2c: dict) -> list:
+    """The i2c block as the text view's lines."""
+    if i2c["status"] != "recorded":
+        return [f"  i2c: {i2c['status']}: {i2c['reason']}"]
+    if not i2c["buses"]:
+        return ["  i2c: no wired pin is an I2C data pin in its part record"]
+
+    def module(m: dict) -> str:
+        if m["addresses"] is None:
+            return f"{m['ref']} address not stated"
+        can = ", ".join(_hex(a) for a in m["addresses"])
+        default = "default not stated" if m["default"] is None else _hex(m["default"])
+        return f"{m['ref']} {default} (can be {can})"
+
+    count = len(i2c["buses"])
+    out = [f"  i2c: {count} bus{'es' if count != 1 else ''}; with nothing strapped, "
+           "a scan should find each default"]
+    for bus in i2c["buses"]:
+        out.append(f"    {bus['net']}: " + ", ".join(module(m) for m in bus["modules"])
+                   + ("" if bus["flags"] else "; no clash")
+                   + (f"; not read, no pin list: {', '.join(bus['unread'])}"
+                      if bus["unread"] else ""))
+        for flag in bus["flags"]:
+            first, second = flag["refs"]
+            shared = ", ".join(_hex(a) for a in flag["addresses"])
+            out.append(f"      clash: {first} and {second} both answer on {shared} "
+                       "with nothing strapped" if flag["flag"] == "clash" else
+                       f"      could clash: {first} and {second} can both answer on "
+                       f"{shared}, by strapping")
+    return out
+
+
 def diagram_of(wires: list) -> str:
     """The wires drawn as Mermaid flowchart text (ADR-0030).
 
@@ -432,6 +534,7 @@ def preview(project: dict, owned: dict, registry: dict, machines: list | None,
         "print": printing_of(project, result),
         "hazards": hazards_of(project),
         "wiring": wiring_of(project, registry),
+        "i2c": i2c_of(project, registry),
     }
 
 
@@ -658,6 +761,8 @@ def render(result: dict) -> str:
         out.append(f"  hazards: level {hazards['level']}; project: {listed(hazards['project'])}")
         for step in hazards["steps"]:
             out.append(f"    step {step['n']}: {listed(step['hazards'])}: {step['text']}")
+    # Before the wiring, so the text still ends with the diagram (ADR-0030).
+    out.extend(i2c_lines(result["i2c"]))
     wiring = result["wiring"]
     if wiring["status"] != "recorded":
         out.append(f"  wiring: {wiring['status']}: {wiring['reason']}")

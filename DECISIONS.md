@@ -980,3 +980,28 @@ Not in this change: an estimate (ADR-0020) does not move a project, and an entry
 - **Units before lines.** Bulk hardware decides the order: `scan-bench`'s bolts outweigh any project with one part to find.
 - **A missing machine beside the buildable.** It reads "buildable first" literally, but the project cannot be finished by buying anything, so it is not nearer than a project one part short.
 - **Reorder `what-can-i-build --json`, or add keys to each result.** The first changes an answer callers parse; the second repeats values already in each result.
+
+## ADR-0034 — the build preview reports each I2C bus's addresses, and flags a pair that can clash
+
+**Date:** 2026-12-20
+**Status:** accepted. `plan_build.i2c_of` builds the preview's new `i2c` block, beside `wiring`, so `scripts/plan_build.py`, the MCP tool `plan_build` and a swapped preview all carry it. Nothing is refused.
+
+**Context.** Every module record in OpenPartsCore now states the I2C addresses it can answer on (`module.i2c.addresses_7bit`) and the one it answers on with nothing strapped (`default_7bit`): 0x76 and 0x77 for both BME280 boards, default 0x77; 0x3C and 0x3D for both OLEDs, default 0x3D. No script read them, so two modules wired to one bus at the same address would preview as a working build, and the bench's bus scan had no address to expect but one written by hand. ADR-0023 left bus addresses out.
+
+**Decision.**
+
+- **A block in the preview (Benji's choice).** The report is part of every preview, not a validator line or a new command, so whoever previews a build sees it, and a swapped preview, which previews the swapped manifest, gets the swapped part's addresses without code of its own. A version 0 manifest's block is `not_recorded` and a null `wiring` gives `none_named`, as for `wiring` (ADR-0028).
+- **A bus is a net with an I2C data pin on it.** The modules on a bus are the refs whose wired pin on that net has the function `i2c_sda` in its record, in the order the wires first name them. A board's record lists no pins (OpenPartsCore ADR-0010), so the board is never on the list; what is judged is the modules sharing it. Each module carries `addresses`, sorted, and `default`; either is null when the record states none. OpenPartsCore's validator holds a record's default to one of its addresses. `unread` names each other ref wired to the bus's net whose part has no record or lists no pins, such as the board: whether it answers on the bus is not known, so the block does not claim it does not.
+- **Two levels of flag (Benji's choice).** For each pair of modules on a bus: `clash` when both defaults are stated and the same, so the two collide as shipped; `could clash` when they are not the same, or one is not stated, but the two address sets share an address, so strapping one could make them collide. Each flag names the pair and the addresses. A pair whose sets share nothing is not flagged.
+- **A flag refuses nothing.** Which address a module is strapped to is in no record and no manifest, so a clash at the defaults may already be strapped apart, and a pair that could clash may never be strapped together. The block says what the records allow; the person building checks the straps.
+- **The default is what a scan should find.** With nothing strapped, each module answers on its default, so the text view says so and prints addresses in hex, as a bus scan prints them.
+
+**Consequences.** `env-monitor-modules` has one bus, `SDA1`: U2, the BME280, at 0x77 (can be 0x76, 0x77), and U3, the OLED, at 0x3D (can be 0x3C, 0x3D), with no flag; U1, the board, is `unread`. Swapping either for its SparkFun alternate reads it on the alternate's pin, `SDA`, with the same addresses. The other shipped projects have a null wiring or a version 0 manifest. `tests/test_i2c_addresses.py` holds each level, a default or an address set not stated, a part with no pin list or no record, a module on either end of a wire or on one bus by two pins, two buses, three modules, the text and the shipped data, swapped and not; `test_plan_build_swap.py` now expects `i2c` among the blocks a swap changes.
+
+Not in this change: `scripts/validate.py` and `scripts/swap_part.py` do not report addresses. The clock pin is not checked: a module whose data pin is on a bus is on it, wherever its `i2c_scl` pin goes. A pin with more than one function is read by its functions, not by how it is used, so a pin that is both `i2c_sda` and `spi_mosi`, wired as SPI, would be listed on an I2C bus, and two such modules with one default flagged `clash`; the manifest does not say which function a wire uses.
+
+**Alternatives rejected.**
+
+- **A validator report.** The validator checks a manifest's shape and its references; addresses are about the build, and a report there would not reach the MCP tool or a swapped preview.
+- **Refuse a clash.** A strap the records do not see can already have fixed it, so a refusal could block a build that works.
+- **One level.** Flagging only equal defaults hides a pair that strapping can make collide; flagging every overlap as a clash says the shipped build fails when it does not.
