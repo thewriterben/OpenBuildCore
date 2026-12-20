@@ -280,6 +280,38 @@ class CheckProjectTextTests(unittest.TestCase):
                                   "not an object"])
 
 
+class NarrowerNotesTests(unittest.TestCase):
+    """narrower_notes (ADR-0032), on records cut down to what it reads."""
+
+    OTHER = "electronic/another-bme280"
+    FUNCTIONS = {ADAFRUIT: {"VIN": F({"power_in"}), "SDI": F({"i2c_sda"})},
+                 SPARKFUN: {"3V3": F({"power_in"}), "SDA": F({"i2c_sda"})},
+                 OTHER: {"V+": F({"power_in"}), "DA": F({"i2c_sda"})}}
+    PROJECT = {"bom": [{"ref": "U2", "part_id": ADAFRUIT, "alternates": [SPARKFUN, OTHER]}],
+               "wiring": [{"net": "3V3", "from": "U1.3V3", "to": "U2.VIN"},
+                          {"net": "SDA", "from": "U1.SDA", "to": "U2.SDI"}]}
+
+    def notes(self, domains, alternate=SPARKFUN):
+        with mock.patch.object(validate, "load_pin_functions", return_value=self.FUNCTIONS), \
+                mock.patch.object(validate, "load_pin_domains", return_value=domains):
+            return swap_part.narrower_notes(self.PROJECT, "U2", alternate, Path("unused"))
+
+    def test_only_a_narrower_pin_gets_a_note(self):
+        # VIN keeps a range that holds the old one; SDI's does not.
+        domains = {ADAFRUIT: {"VIN": (3.0, 5.0), "SDI": (3.0, 5.0)},
+                   SPARKFUN: {"3V3": (2.7, 5.5), "SDA": (1.8, 3.6)}}
+        self.assertEqual(self.notes(domains), [
+            "note: U2.SDI -> SDA: 3 to 5 V -> 1.8 to 3.6 V, narrower: check the supply fits "
+            "1.8 to 3.6 V"])
+
+    def test_the_other_alternates_pins_get_no_note(self):
+        domains = {ADAFRUIT: {"VIN": (3.0, 5.0), "SDI": (3.0, 5.0)},
+                   SPARKFUN: {"3V3": (3.0, 5.0), "SDA": (3.0, 5.0)},
+                   self.OTHER: {"V+": (3.3, 3.3), "DA": (3.3, 3.3)}}
+        self.assertEqual(self.notes(domains), [])
+        self.assertEqual(len(self.notes(domains, alternate=self.OTHER)), 2)
+
+
 class ShippedSwapTests(unittest.TestCase):
     parts = validate.ROOT.parent / "OpenPartsCore"
     path = validate.ROOT / "data" / "projects" / "env-monitor-modules.json"
