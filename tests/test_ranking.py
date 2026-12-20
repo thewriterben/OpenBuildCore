@@ -1,0 +1,204 @@
+"""What should I build? The ranking of evaluated projects (ADR-0033)."""
+
+import contextlib
+import io
+import json
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "tests"))
+
+import advisor  # noqa: E402
+from test_store import environment, load_server  # noqa: E402
+
+HAVE_REAL_REGISTRY = (advisor.DEFAULT_PARTS / "data").is_dir()
+
+ENTRY_KEYS = {"rank", "project", "name", "status", "lines_missing", "units_short",
+              "inventory_lines_used"}
+
+
+def held(*part_ids):
+    """A satisfied need, taking one of each part."""
+    return {"allocated": [{"part_id": pid, "qty": 1} for pid in part_ids]}
+
+
+def gap(qty_short, *part_ids):
+    """A gap short `qty_short` units, having taken one of each part."""
+    return {"allocated": [{"part_id": pid, "qty": 1} for pid in part_ids],
+            "qty_short": qty_short}
+
+
+def result(project, *, buildable=None, makeable=True, satisfied=(), gaps=(),
+           filament=(), optional=()):
+    """An `evaluate` result holding what `rank` reads. `buildable` follows
+    the gaps and filament unless stated."""
+    filament = [{"status": status} for status in filament]
+    if buildable is None:
+        buildable = not gaps and all(f["status"] != "missing" for f in filament)
+    return {
+        "project": project, "name": f"Project {project}",
+        "buildable": buildable, "makeable": makeable,
+        "satisfied": list(satisfied), "gaps": list(gaps),
+        "fabricate": [], "filament": filament, "optional": list(optional),
+    }
+
+
+def order(results):
+    return [entry["project"] for entry in advisor.rank(results)]
+
+
+class EntryTests(unittest.TestCase):
+
+    def test_lines_missing_counts_the_gaps_and_each_filament_class_with_no_spool(self):
+        entry = advisor.rank_entry(result(
+            "p", gaps=[gap(1), gap(5)], filament=["missing", "held", "unstated", "missing"]))
+        self.assertEqual(entry["lines_missing"], 4)
+
+    def test_units_short_adds_the_gaps_units_and_nothing_for_filament(self):
+        entry = advisor.rank_entry(result(
+            "p", gaps=[gap(2), gap(17)], filament=["missing"]))
+        self.assertEqual(entry["units_short"], 19)
+
+    def test_inventory_lines_used_counts_each_part_the_needs_take_once(self):
+        entry = advisor.rank_entry(result(
+            "p", satisfied=[held("a", "b"), held("a")], gaps=[gap(1, "c")],
+            optional=[{"allocated": [{"part_id": "d", "qty": 1}], "qty_short": 0}]))
+        # a, b and c; d is an optional line's, and an optional line never decides a build.
+        self.assertEqual(entry["inventory_lines_used"], 3)
+
+    def test_an_entry_holds_the_values_it_is_sorted_by_and_nothing_else(self):
+        entry = advisor.rank([result("p", gaps=[gap(3, "a")])])[0]
+        self.assertEqual(set(entry), ENTRY_KEYS)
+        self.assertEqual(entry, {
+            "rank": 1, "project": "p", "name": "Project p", "status": "MISSING PARTS",
+            "lines_missing": 1, "units_short": 3, "inventory_lines_used": 1})
+
+
+class OrderTests(unittest.TestCase):
+
+    def test_the_groups_come_in_order_whatever_the_counts(self):
+        # Each later group has the better counts, so only the group can put it lower.
+        results = [
+            result("blocked", makeable=False, gaps=[gap(1)]),
+            result("no-machine", makeable=False, satisfied=[held("a", "b", "c")]),
+            result("missing", gaps=[gap(1)], satisfied=[held("a", "b", "c")]),
+            result("unknown", makeable=None, satisfied=[held("a", "b")]),
+            result("ready", satisfied=[held("a")]),
+        ]
+        self.assertEqual(order(results),
+                         ["ready", "unknown", "missing", "no-machine", "blocked"])
+
+    def test_a_missing_machine_ranks_below_a_project_far_short_of_parts(self):
+        results = [
+            result("no-machine", makeable=False),
+            result("far-short", gaps=[gap(17)] * 9),
+        ]
+        self.assertEqual(order(results), ["far-short", "no-machine"])
+
+    def test_a_missing_filament_is_a_line_missing(self):
+        results = [
+            result("two-gaps", gaps=[gap(1), gap(1)]),
+            result("no-spool", filament=["missing"]),
+        ]
+        self.assertEqual(order(results), ["no-spool", "two-gaps"])
+
+    def test_fewer_lines_missing_beats_fewer_units_short(self):
+        results = [
+            result("three-parts", gaps=[gap(1), gap(1), gap(1)]),
+            result("one-bulk-part", gaps=[gap(40)]),
+        ]
+        self.assertEqual(order(results), ["one-bulk-part", "three-parts"])
+
+    def test_with_lines_level_fewer_units_short_beats_more_inventory_used(self):
+        results = [
+            result("uses-more", gaps=[gap(2)], satisfied=[held("a", "b", "c")]),
+            result("shorter", gaps=[gap(1)]),
+        ]
+        self.assertEqual(order(results), ["shorter", "uses-more"])
+
+    def test_with_missing_level_more_inventory_used_comes_first(self):
+        results = [
+            result("uses-one", satisfied=[held("a")]),
+            result("uses-three", satisfied=[held("a", "b", "c")]),
+        ]
+        self.assertEqual(order(results), ["uses-three", "uses-one"])
+
+    def test_with_every_count_level_the_project_id_decides(self):
+        results = [result("b-project"), result("a-project")]
+        self.assertEqual(order(results), ["a-project", "b-project"])
+
+    def test_ranks_count_from_one_and_the_input_order_does_not_matter(self):
+        results = [result("c", gaps=[gap(1)]), result("a"), result("b", makeable=None)]
+        ranking = advisor.rank(results)
+        self.assertEqual([e["rank"] for e in ranking], [1, 2, 3])
+        self.assertEqual(ranking, advisor.rank(list(reversed(results))))
+
+    def test_nothing_to_rank_is_an_empty_ranking(self):
+        self.assertEqual(advisor.rank([]), [])
+
+
+def run_advisor(*argv):
+    """advisor.main() on the shipped example data, as the command line runs it."""
+    out, err = io.StringIO(), io.StringIO()
+    with mock.patch.object(sys, "argv", ["advisor.py", *argv]), \
+            contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+            environment():
+        code = advisor.main()
+    return code, out.getvalue()
+
+
+SHIPPED_ORDER = [
+    "env-monitor", "camera-trap", "macro-keypad",
+    "webcam-stand", "lora-relay", "two-node-mesh",
+    "desk-air-quality", "bird-feeder-cam", "env-monitor-modules",
+    "soil-moisture-nodes", "scan-bench",
+]
+
+
+@unittest.skipUnless(HAVE_REAL_REGISTRY, "OpenPartsCore is not checked out beside OpenBuildCore")
+class ShippedDataTests(unittest.TestCase):
+
+    def test_the_command_ranks_the_shipped_catalogue(self):
+        code, out = run_advisor("what-should-i-build", "--json")
+        self.assertEqual(code, 0)
+        ranking = json.loads(out)
+        self.assertEqual([e["project"] for e in ranking], SHIPPED_ORDER)
+        by_id = {e["project"]: e for e in ranking}
+        self.assertEqual(
+            {k: by_id["webcam-stand"][k] for k in ("lines_missing", "units_short")},
+            {"lines_missing": 1, "units_short": 0})
+        self.assertEqual(
+            {k: by_id["scan-bench"][k]
+             for k in ("lines_missing", "units_short", "inventory_lines_used")},
+            {"lines_missing": 9, "units_short": 40, "inventory_lines_used": 0})
+
+    def test_the_text_puts_one_project_on_each_numbered_line(self):
+        code, out = run_advisor("what-should-i-build")
+        self.assertEqual(code, 0)
+        lines = out.splitlines()
+        self.assertEqual(lines[0], "  1. [BUILDABLE] env-monitor  "
+                                   "(Environmental monitor with local display)")
+        self.assertEqual(lines[1].strip(),
+                         "missing 0 line(s), 0 unit(s) short; uses 5 inventory line(s)")
+        self.assertEqual(len(lines), 2 * len(SHIPPED_ORDER))
+
+    def test_what_can_i_build_is_unchanged(self):
+        code, out = run_advisor("what-can-i-build", "--json")
+        self.assertEqual(code, 0)
+        self.assertIsInstance(json.loads(out), list)
+
+    def test_the_mcp_answer_carries_the_ranking_beside_the_results(self):
+        server = load_server()
+        with environment():
+            answer = server.what_can_i_build()
+        self.assertEqual(set(answer), {"data_source", "results", "ranking"})
+        self.assertEqual(answer["ranking"], advisor.rank(answer["results"]))
+        self.assertEqual([e["project"] for e in answer["ranking"]], SHIPPED_ORDER)
+
+
+if __name__ == "__main__":
+    unittest.main()

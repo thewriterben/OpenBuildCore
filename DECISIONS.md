@@ -954,3 +954,29 @@ Not in this change: the voltage the board feeds a pin, which waits for a board r
 - **Refuse a narrower swap.** The supply may well fit the new range; refusing would block a swap on a fact nobody holds.
 - **Compare the domains' names.** Each record names its own domains (`vin` on one, `v3v3` on the other), so equal names say nothing about the ranges.
 - **Flag the power pins only.** The records put signal pins in a domain too (`SDI` and `SCK` in `vin`), and their level follows it.
+
+## ADR-0033 — "what should I build?" is a ranking of the evaluated projects
+
+**Date:** 2026-12-20
+**Status:** accepted. `advisor.rank` orders `evaluate`'s results; the advisor's new command `what-should-i-build` prints the ranking, and obc_mcp's `what_can_i_build` returns it as `ranking` beside `results`. Still ten tools. `what-can-i-build`'s own output, text and `--json`, is unchanged.
+
+**Context.** The advisor answers "what can I build?" project by project, ready ones first, and says nothing about which of the rest is nearest. ROADMAP's line asked for an order "by how much of the inventory they use, or by fewest missing parts". The shipped data shows why the details matter: `scan-bench` is short 9 lines but 40 units, 31 of them extrusions and bolts; `soil-moisture-nodes` is short 3 lines and 7 units; `webcam-stand` holds every part and lacks only a spool of its filament.
+
+**Decision.**
+
+- **Fewest missing first (Benji's choice).** Projects are sorted by status group, then fewest lines missing, then fewest units short, then most inventory lines used, then project id. The id makes the order total, so the same inputs always give the same ranking.
+- **Lines before units (Benji's choice).** `lines_missing` counts the gaps and the filament classes with no spool: each is one thing to go and get. `units_short` adds up the gaps' units and breaks ties. Seventeen lengths of extrusion are one order, and counting them as seventeen would put a project with one hard part to find below a project with a long list of bolts. A filament class has no unit count, so it adds to `lines_missing` and nothing to `units_short`.
+- **A missing machine ranks below every other (Benji's choice).** The groups, in order: `BUILDABLE`; `PARTS OK, MACHINES UNKNOWN` (unknown is not a failure, ADR-0006); `MISSING PARTS`; then `NO MACHINE` and `BLOCKED` together, since buying a part fixes a shortfall and no purchase fixes a made part no declared machine can make. This is the split the advisor's count of ready projects already makes.
+- **The values travel with the order.** Each entry is `rank`, `project`, `name`, `status`, `lines_missing`, `units_short` and `inventory_lines_used`, so a reader can check any two neighbours by hand. `inventory_lines_used` is the number of distinct owned parts the needs take; optional lines never decide a build (ADR-0009), so they are not counted.
+- **A new command, a new key.** `what-can-i-build --json` prints a bare list that callers parse, so the ranking is a command of its own, `what-should-i-build`, with `--json` for its entries. The MCP answer is already an object (`data_source`, `results`), so `ranking` is added beside them and no tool is added.
+
+**Consequences.** On the shipped example inventory and machines the ranking is env-monitor, camera-trap, macro-keypad (all ready; env-monitor uses 5 inventory lines, the other two 2), then webcam-stand (1 line missing, its filament, 0 units), lora-relay (1 line, 1 unit), two-node-mesh (1 line, 2 units), desk-air-quality, bird-feeder-cam and env-monitor-modules (3 lines and 3 units each, using 3, 2 and 0 inventory lines), soil-moisture-nodes (3 lines, 7 units) and scan-bench (9 lines, 40 units). `tests/test_ranking.py` holds each key, each group's place, the tie-breaks, that order on the shipped data, the command and the MCP key.
+
+Not in this change: an estimate (ADR-0020) does not move a project, and an entry does not say whether one rests on an estimate; `results` still carries `rests_on_estimate`. Optional lines, a part's price and the time a build takes do not rank.
+
+**Alternatives rejected.**
+
+- **Most inventory used first.** It puts big projects on top even when they are far from finished; it is kept as the last tie-break.
+- **Units before lines.** Bulk hardware decides the order: `scan-bench`'s bolts outweigh any project with one part to find.
+- **A missing machine beside the buildable.** It reads "buildable first" literally, but the project cannot be finished by buying anything, so it is not nearer than a project one part short.
+- **Reorder `what-can-i-build --json`, or add keys to each result.** The first changes an answer callers parse; the second repeats values already in each result.

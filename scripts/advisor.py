@@ -2,6 +2,7 @@
 """Inventory-driven build advisor: what can I build, and what am I missing?
 
     python scripts/advisor.py what-can-i-build [--inventory F] [--parts DIR]
+    python scripts/advisor.py what-should-i-build [--inventory F] [--parts DIR]
     python scripts/advisor.py gaps <project-id> [--inventory F] [--parts DIR]
     python scripts/advisor.py inventory [--inventory F] [--parts DIR]
     python scripts/advisor.py shopping-list [--for a,b] [--simultaneous]
@@ -696,6 +697,69 @@ def status_of(result: dict) -> str:
     return "BUILDABLE"
 
 
+# The order `rank` puts the statuses in (ADR-0033). Ready first; then every
+# part held but the machines unknown, since unknown is not a failure; then
+# short of parts, which buying fixes; last, a made part no declared machine
+# can make, which no purchase fixes, whether or not parts are short too.
+RANK_GROUPS = {
+    "BUILDABLE": 0,
+    "PARTS OK, MACHINES UNKNOWN": 1,
+    "MISSING PARTS": 2,
+    "NO MACHINE": 3,
+    "BLOCKED": 3,
+}
+
+
+def rank_entry(result: dict) -> dict:
+    """One project's place in the ranking, with every value it is sorted by.
+
+    `lines_missing` counts the gaps and the filament classes with no spool:
+    each is one thing to go and get, however many units it takes.
+    `units_short` adds up the gaps' units; a filament class has no unit
+    count, so it adds none. `inventory_lines_used` is how many distinct owned
+    parts the needs take; optional lines never decide a build, so they are
+    not counted.
+    """
+    used = {
+        a["part_id"]
+        for record in result["satisfied"] + result["gaps"]
+        for a in record["allocated"]
+    }
+    return {
+        "project": result["project"],
+        "name": result["name"],
+        "status": status_of(result),
+        "lines_missing": len(result["gaps"]) + sum(
+            1 for line in result.get("filament", []) if line["status"] == "missing"),
+        "units_short": sum(gap["qty_short"] for gap in result["gaps"]),
+        "inventory_lines_used": len(used),
+    }
+
+
+def rank(results: list[dict]) -> list[dict]:
+    """What to build first: `evaluate`'s results in order (ADR-0033).
+
+    By status group (RANK_GROUPS), then fewest lines missing, then fewest
+    units short, then most inventory lines used, then project id, so the
+    order is total and the same inputs always give the same ranking. Each
+    entry carries `rank`, from 1, and the values it was sorted by.
+    """
+    entries = sorted(
+        (rank_entry(r) for r in results),
+        key=lambda e: (RANK_GROUPS[e["status"]], e["lines_missing"],
+                       e["units_short"], -e["inventory_lines_used"], e["project"]),
+    )
+    return [{"rank": number, **entry} for number, entry in enumerate(entries, 1)]
+
+
+def render_ranking(entries: list[dict]) -> None:
+    """The ranking as text, one project a line."""
+    for e in entries:
+        print(f"{e['rank']:>3}. [{e['status']}] {e['project']}  ({e['name']})")
+        print(f"       missing {e['lines_missing']} line(s), {e['units_short']} unit(s) "
+              f"short; uses {e['inventory_lines_used']} inventory line(s)")
+
+
 def estimate_verdict(result: dict) -> str:
     """The line a project that rests on an estimate gets, for the text views."""
     if result["buildable"]:
@@ -781,7 +845,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "command",
-        choices=["what-can-i-build", "gaps", "inventory", "shopping-list", "sourcing"],
+        choices=["what-can-i-build", "what-should-i-build", "gaps", "inventory",
+                 "shopping-list", "sourcing"],
     )
     parser.add_argument("project", nargs="?", default=None)
     parser.add_argument(
@@ -948,6 +1013,13 @@ def main() -> int:
         return 0
 
     results = [evaluate(p, owned, registry, machines, **inferred) for p in projects]
+    if args.command == "what-should-i-build":
+        ranking = rank(results)
+        if args.json:
+            print(json.dumps(ranking, indent=2))
+        else:
+            render_ranking(ranking)
+        return 0
     if args.json:
         print(json.dumps(results, indent=2))
         return 0

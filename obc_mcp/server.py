@@ -184,6 +184,15 @@ def what_can_i_build() -> dict:
     and machines file they were judged against, and whether either is the
     shipped example rather than the user's.
 
+    `ranking` answers "what should I build?" (ADR-0033): every project once,
+    in order, each entry with `rank` from 1, `project`, `name`, `status` and
+    the values it was sorted by. Ready projects come first, then those with
+    every part held but the machines unknown, then those short of parts, and
+    last those with a made part no declared machine can make. Within a
+    status: fewest `lines_missing` (gaps plus filament classes with no
+    spool), then fewest `units_short`, then most `inventory_lines_used`,
+    then project id.
+
     With a version 1 inventory each answer also says what it rests on
     (ADR-0020). An estimated unit (weighed, read from a label, guessed from a
     picture) still satisfies a requirement, so `buildable` is as it was; but
@@ -201,10 +210,12 @@ def what_can_i_build() -> dict:
     """
     registry, held, projects = _load()
     machines = _machines_or_none()
+    results = [advisor.evaluate(p, held["owned"], registry, machines,
+                                **advisor.matcher_inputs(held)) for p in projects]
     return {
         "data_source": _data_source("inventory", "machines"),
-        "results": [advisor.evaluate(p, held["owned"], registry, machines,
-                                  **advisor.matcher_inputs(held)) for p in projects],
+        "results": results,
+        "ranking": advisor.rank(results),
     }
 
 
