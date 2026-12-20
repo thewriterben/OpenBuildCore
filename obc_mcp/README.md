@@ -38,7 +38,7 @@ To carry the block, `inventory`, `what_can_i_build`, `list_machines` and `can_pr
 |---|---|
 | `inventory` | What the user owns — ids, quantities, capabilities |
 | `list_projects` | Known projects and their requirements |
-| `what_can_i_build` | Every project evaluated against the inventory. With a version 1 inventory each entry of `allocated` carries `qty_estimated`, each result `rests_on_estimate`, and each gap `probably_have` (ADR-0020). `ranking` puts the projects in order, nearest to built first, each with the values it was sorted by (ADR-0033) |
+| `what_can_i_build` | Every project evaluated against the inventory. With a version 1 inventory each entry of `allocated` carries `qty_estimated`, each result `rests_on_estimate`, and each gap `probably_have` (ADR-0020). `ranking` puts the projects in order, nearest to built first, each with the values it was sorted by (ADR-0033), and with a version 1 inventory `rests_on_estimate`, which does not move it (ADR-0035) |
 | `gaps` | One project's shortfalls, with registry-derived suggestions, and with a version 1 inventory the same `qty_estimated`, `rests_on_estimate` and `probably_have` keys (ADR-0020) |
 | `shopping_list` | Gaps aggregated, with an explicit sequential/simultaneous basis |
 | `sourcing_export` | The shopping list as files to save and upload: the full list, a readable text, and one BOM file each for DigiKey and Mouser, from the sources a manifest's author wrote down. `as_of` and `max_age_days` are required; a hint older than that is flagged and left out of the upload files. Returns text, writes nothing, looks nothing up, holds no price (ADR-0012) |
