@@ -523,7 +523,8 @@ def preview_swapped(project_id: str, ref: str, alternate: str, parts_dir: Path,
     swaps it and never written; it is previewed as the catalogue's (ADR-0026).
     The result carries a `swap` block: ref, from, to, basis, and pins, where
     each wired pin of the line's part went on the alternate, as
-    validate.alternate_pin_map maps it (ADR-0028), and steps, the numbers of the
+    validate.alternate_pin_map maps it (ADR-0028), with both pins' voltage
+    ranges and validate.swap_voltage's verdict (ADR-0032), and steps, the numbers of the
     steps whose parts name ref: their text was written for the old part and is
     not rewritten, so they are the ones to re-read (ADR-0029), and printed_parts,
     the refs of the manifest's printed parts, which a swap does not change: an
@@ -557,7 +558,11 @@ def preview_swapped(project_id: str, ref: str, alternate: str, parts_dir: Path,
         swap["basis"] = SWAP_BASIS
         # swap_text has refused any wired pin that does not map to one pin, so
         # every row here is "mapped".
-        swap["pins"] = [{"pin": row["pin"], "to": row["to"], "net": row["net"]}
+        # Each row also carries both pins' voltage ranges and a verdict, which
+        # flags and never refuses (ADR-0032).
+        domains = validate.load_pin_domains(parts_dir)
+        swap["pins"] = [{"pin": row["pin"], "to": row["to"], "net": row["net"],
+                         **validate.swap_voltage(row, domains)}
                         for row in validate.alternate_pin_map(
                             manifest, validate.load_pin_functions(parts_dir))
                         if row["ref"] == ref and row["alternate"] == alternate]
@@ -587,6 +592,9 @@ def render(result: dict) -> str:
             out.append(f"    {swap['basis']}")
             out.append(f"    {swap['ref']} pins: " + (", ".join(
                 f"{row['pin']} -> {row['to']}" for row in swap["pins"]) or "none wired"))
+            if swap["pins"]:
+                out.append(f"    {swap['ref']} voltage, by each pin's domain in its record:")
+                out.extend(f"      {validate.voltage_line(row)}" for row in swap["pins"])
             out.append(f"    steps naming {swap['ref']}, written for {swap['from']}: " + (
                 ", ".join(str(n) for n in swap["steps"]) or "none"))
             if swap["printed_parts"]:

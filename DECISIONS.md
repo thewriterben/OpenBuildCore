@@ -930,3 +930,27 @@ Not in this change: steps and other free text that name the part, which are not 
 - **Saying it in the unswapped preview as well.** Its printing block already says the manifest names nothing to print or make; the case matters to a reader of the swap, which is where the line is.
 - **Naming the printed parts that might not fit the alternate.** A printed part names no bom ref it fits, so there is nothing to match on; listing them all, unchanged, is what is known.
 - **Rewriting a printed part for the alternate.** Nothing in a part record says how a case should change for it, and a rewritten part would read as checked when it has not been.
+
+## ADR-0032 — a swapped pin's voltage range is reported, and flagged where the alternate's is narrower
+
+**Date:** 2026-12-20
+**Status:** accepted. Each row of a swapped preview's `swap` pins gains `from_v`, `to_v` and `voltage`, and `scripts/swap_part.py` notes a narrower pin on stderr. Nothing is refused. This is the voltage-domain check ADR-0024 left out; ADR-0024's text is left as it was. `scripts/validate.py`'s own report on alternates is unchanged.
+
+**Context.** A swap moves each wired pin of a bom line's part to the alternate's pin that shares a function with it (ADR-0024, ADR-0025), and nothing looked at voltage. OpenPartsCore's module records give each pin a voltage domain, one of the record's `module.domains`, each a named range `min_v` to `max_v`; ground and no_connect pins carry none. In `env-monitor-modules` the Adafruit BME280's `VIN`, `SDI` and `SCK` are in its domain `vin`, 3.0 to 5.0 V, and the SparkFun alternate's `3V3`, `SDA` and `SCL` in its domain `v3v3`, 1.8 to 3.6 V. What the build feeds a pin is not known: it comes from the board, and a board's record lists no pins (OpenPartsCore ADR-0010).
+
+**Decision.**
+
+- **Each mapped pin carries both ranges and a verdict.** `validate.swap_voltage(row, domains)` gives `from_v`, the range of the part's pin, and `to_v`, that of the alternate's pin it maps to, each `[min_v, max_v]` from the record, or null when the record gives the pin no domain. `validate.load_pin_domains(parts_dir)` reads them (`validate.pin_domains_of(entry)`) and lists the same part ids as `load_pin_functions`.
+- **Narrower is "does not hold all of it" (Benji's choice).** The verdict is `narrower` when `to_v` does not hold all of `from_v`, so a range shifted to one side counts too: whatever fed the old pin may be outside the new pin's range. It is `same or wider` when it holds it, and `not stated` when either range is null.
+- **A flag, never a refusal (Benji's choice).** The text says, for a narrower pin, to check that the supply fits the new range. The supply is not known here, so a narrower pin is a prompt to check, not a fault, and a swap or a preview is never refused for it.
+- **Where it shows.** The preview's text view prints one line per moved pin under the pins line, under the heading "voltage, by each pin's domain in its record". The MCP tool `plan_build` returns the same rows, since its answer is the script's `--json` answer plus `data_source`; still ten tools. `scripts/swap_part.py` prints one `note:` line on stderr for each narrower pin and changes nothing it prints on stdout, nor its exit code.
+
+**Consequences.** Swapping U2 of `env-monitor-modules` flags `VIN -> 3V3`, `SDI -> SDA` and `SCK -> SCL` as narrower, 3 to 5 V to 1.8 to 3.6 V, and says no voltage is stated for `GND -> GND`. Swapping U3 flags `VIN`, `Data` and `Clk`, 3 to 5 V to 3.3 V. `tests/test_alternate_pins.py` holds each verdict, a shifted range, the text, and those rows read from the records themselves; `tests/test_plan_build_swap.py` the swap block and its text; `tests/test_swap_part.py` the notes and that the printed manifest does not change with them.
+
+Not in this change: the voltage the board feeds a pin, which waits for a board record with pins; `scripts/validate.py`'s report on alternates; a check of a wire's two ends against each other.
+
+**Alternatives rejected.**
+
+- **Refuse a narrower swap.** The supply may well fit the new range; refusing would block a swap on a fact nobody holds.
+- **Compare the domains' names.** Each record names its own domains (`vin` on one, `v3v3` on the other), so equal names say nothing about the ranges.
+- **Flag the power pins only.** The records put signal pins in a domain too (`SDI` and `SCK` in `vin`), and their level follows it.

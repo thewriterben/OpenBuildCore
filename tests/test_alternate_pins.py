@@ -125,6 +125,60 @@ class AlternatePinMapTests(unittest.TestCase):
         self.assertIn("by hand", lines["none"])
 
 
+ROW = {"ref": "U2", "part": ADAFRUIT, "alternate": SPARKFUN, "pin": "VIN", "to": "3V3"}
+
+
+class SwapVoltageTests(unittest.TestCase):
+    """swap_voltage and its text (ADR-0032): a mapped pin's range on each part."""
+
+    def verdict(self, old, new):
+        domains = {ADAFRUIT: {"VIN": old}, SPARKFUN: {"3V3": new}}
+        return validate.swap_voltage(ROW, domains)
+
+    def test_a_range_that_does_not_hold_the_old_one_is_narrower(self):
+        self.assertEqual(self.verdict((3.0, 5.0), (1.8, 3.6)),
+                         {"from_v": [3.0, 5.0], "to_v": [1.8, 3.6], "voltage": "narrower"})
+        # Shifted, not narrower in width, but it does not hold 3.0 V: narrower
+        # is "does not hold all of it" (Benji's choice).
+        self.assertEqual(self.verdict((3.0, 5.0), (3.3, 5.5))["voltage"], "narrower")
+        self.assertEqual(self.verdict((3.0, 5.0), (2.7, 4.9))["voltage"], "narrower")
+
+    def test_the_same_range_or_a_wider_one_is_same_or_wider(self):
+        self.assertEqual(self.verdict((3.3, 3.3), (3.3, 3.3))["voltage"], "same or wider")
+        self.assertEqual(self.verdict((3.3, 3.3), (3.0, 5.0))["voltage"], "same or wider")
+        self.assertEqual(self.verdict((1.8, 3.6), (1.8, 3.6))["voltage"], "same or wider")
+
+    def test_a_pin_with_no_range_on_either_side_is_not_stated(self):
+        for old, new in (((3.0, 5.0), None), (None, (1.8, 3.6)), (None, None)):
+            self.assertEqual(self.verdict(old, new)["voltage"], "not stated")
+        self.assertEqual(validate.swap_voltage(ROW, {}),
+                         {"from_v": None, "to_v": None, "voltage": "not stated"})
+
+    def test_a_record_gives_each_pin_its_domains_range(self):
+        entry = {"module": {
+            "domains": [{"name": "vin", "min_v": 3.0, "max_v": 5.0},
+                        {"name": "v3", "min_v": 3.3, "max_v": 3.3}],
+            "pins": [{"name": "VIN", "functions": ["power_in"], "domain": "vin"},
+                     {"name": "3Vo", "functions": ["power_out"], "domain": "v3"},
+                     {"name": "GND", "functions": ["ground"]}]}}
+        self.assertEqual(validate.pin_domains_of(entry),
+                         {"VIN": (3.0, 5.0), "3Vo": (3.3, 3.3), "GND": None})
+        self.assertIsNone(validate.pin_domains_of({"module": {"domains": [], "pins": []}}))
+        self.assertIsNone(validate.pin_domains_of({"part_kind": "board"}))
+
+    def test_the_text_flags_a_narrower_pin_with_the_range_to_check(self):
+        row = dict(ROW, **self.verdict((3.0, 5.0), (1.8, 3.6)))
+        self.assertEqual(validate.voltage_line(row),
+                         "VIN -> 3V3: 3 to 5 V -> 1.8 to 3.6 V, "
+                         "narrower: check the supply fits 1.8 to 3.6 V")
+        row = dict(ROW, **self.verdict((3.3, 3.3), (3.0, 5.0)))
+        self.assertEqual(validate.voltage_line(row),
+                         "VIN -> 3V3: 3.3 V -> 3 to 5 V, same or wider")
+        row = dict(ROW, **self.verdict(None, (3.0, 5.0)))
+        self.assertEqual(validate.voltage_line(row),
+                         "VIN -> 3V3: no voltage stated for one pin or both")
+
+
 class ShippedAlternateTests(unittest.TestCase):
     parts = validate.ROOT.parent / "OpenPartsCore"
 
@@ -143,6 +197,24 @@ class ShippedAlternateTests(unittest.TestCase):
             ("U2", "SDI", "mapped", "SDA"), ("U2", "SCK", "mapped", "SCL"),
             ("U3", "VIN", "mapped", "3V3"), ("U3", "GND", "mapped", "GND"),
             ("U3", "Data", "mapped", "SDA"), ("U3", "Clk", "mapped", "SCL")])
+
+    def test_every_moved_pin_but_ground_is_narrower_on_the_alternate(self):
+        # Read from the records (ADR-0032): each Adafruit pin is in its 3 to 5 V
+        # vin domain, and each SparkFun pin in a 3.3 V one, 1.8 to 3.6 V on the
+        # BME280; ground pins carry no domain.
+        domains = validate.load_pin_domains(self.parts)
+        self.assertEqual(set(domains), set(validate.load_pin_functions(self.parts)))
+        path = validate.ROOT / "data" / "projects" / "env-monitor-modules.json"
+        rows = validate.alternate_pin_map(json.loads(path.read_text(encoding="utf-8")),
+                                          validate.load_pin_functions(self.parts))
+        found = [(row["ref"], row["pin"], *validate.swap_voltage(row, domains).values())
+                 for row in rows]
+        bme, oled = ([3.0, 5.0], [1.8, 3.6]), ([3.0, 5.0], [3.3, 3.3])
+        self.assertEqual(found, [
+            ("U2", "VIN", *bme, "narrower"), ("U2", "GND", None, None, "not stated"),
+            ("U2", "SDI", *bme, "narrower"), ("U2", "SCK", *bme, "narrower"),
+            ("U3", "VIN", *oled, "narrower"), ("U3", "GND", None, None, "not stated"),
+            ("U3", "Data", *oled, "narrower"), ("U3", "Clk", *oled, "narrower")])
 
     def run_main(self, *extra):
         out = io.StringIO()

@@ -120,6 +120,81 @@ def load_pin_functions(parts_dir: Path) -> dict:
     return functions
 
 
+def pin_domains_of(entry: dict) -> dict | None:
+    """Each pin a part record lists, with its voltage domain's (min_v, max_v), in
+    the record's order; None for a pin with no domain, as ground and no_connect
+    pins have none, and None in place of the dict when it lists no pins, as
+    pins_of. The record's schema says a pin's domain is one of module.domains."""
+    module = entry.get("module") or {}
+    pins = module.get("pins")
+    if not pins:
+        return None
+    ranges = {domain["name"]: (domain["min_v"], domain["max_v"])
+              for domain in module.get("domains") or []}
+    return {pin["name"]: ranges.get(pin.get("domain")) for pin in pins}
+
+
+def load_pin_domains(parts_dir: Path) -> dict:
+    """Each known part id whose record lists its pins, with each pin's voltage range
+    (pin_domains_of). It lists the same part ids as load_pin_functions."""
+    data_dir = parts_dir / "data"
+    if not data_dir.exists():
+        raise SystemExit(f"OpenPartsCore data not found at {data_dir}; pass --parts")
+    domains = {}
+    for path in sorted(data_dir.rglob("*.json")):
+        entry = json.loads(path.read_text(encoding="utf-8"))
+        pins = pin_domains_of(entry)
+        if pins is not None:
+            domains[entry["id"]] = pins
+    return domains
+
+
+# What swap_voltage says about a mapped pin's voltage range on the alternate.
+VOLTAGE_VERDICTS = ("same or wider", "narrower", "not stated")
+
+
+def swap_voltage(row: dict, domains: dict) -> dict:
+    """The voltage ranges of a mapped row of alternate_pin_map, and a verdict (ADR-0032).
+
+    from_v is the range of the part's pin and to_v that of the alternate's pin
+    it maps to, each [min_v, max_v] from its record's domains, or None when the
+    record gives the pin no domain. The verdict is "narrower" when to_v does not
+    hold all of from_v (Benji's choice): what fed the old pin may be outside the
+    new pin's range, so the supply is to be checked. It is "same or wider" when
+    it holds it, and "not stated" when either range is None. A verdict refuses
+    nothing: the voltage the build feeds a pin is not known here, since the
+    board's record lists no pins (OpenPartsCore ADR-0010). domains is what
+    load_pin_domains gives.
+    """
+    old = (domains.get(row["part"]) or {}).get(row["pin"])
+    new = (domains.get(row["alternate"]) or {}).get(row["to"])
+    if old is None or new is None:
+        verdict = "not stated"
+    elif new[0] <= old[0] and new[1] >= old[1]:
+        verdict = "same or wider"
+    else:
+        verdict = "narrower"
+    return {"from_v": list(old) if old else None, "to_v": list(new) if new else None,
+            "voltage": verdict}
+
+
+def volts(span: list) -> str:
+    """A range as the report prints it: "3.3 V" when its ends agree, else "1.8 to 3.6 V"."""
+    low, high = span
+    return f"{low:g} V" if low == high else f"{low:g} to {high:g} V"
+
+
+def voltage_line(row: dict) -> str:
+    """The voltage of one mapped row with swap_voltage's keys, as a person reads it."""
+    at = f"{row['pin']} -> {row['to']}"
+    if row["voltage"] == "not stated":
+        return f"{at}: no voltage stated for one pin or both"
+    span = f"{volts(row['from_v'])} -> {volts(row['to_v'])}"
+    if row["voltage"] == "narrower":
+        return f"{at}: {span}, narrower: check the supply fits {volts(row['to_v'])}"
+    return f"{at}: {span}, same or wider"
+
+
 # What a row of alternate_pin_map says about one wired pin on one alternate.
 ALTERNATE_OUTCOMES = ("mapped", "none", "several", "clash", "not compared")
 

@@ -311,10 +311,23 @@ class ShippedSwapTests(unittest.TestCase):
     def test_the_command_prints_the_swapped_manifest_and_writes_nothing(self):
         before = {p: p.read_bytes() for p in (validate.ROOT / "data").rglob("*") if p.is_file()}
         code, out, err = self.run_main("env-monitor-modules", "U2", SPARKFUN)
-        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(code, 0)
+        self.assertEqual(err, "".join(
+            f"note: U2.{pin}: 3 to 5 V -> 1.8 to 3.6 V, narrower: check the supply fits "
+            "1.8 to 3.6 V\n" for pin in ("VIN -> 3V3", "SDI -> SDA", "SCK -> SCL")))
         self.assertEqual(bom_line(json.loads(out), "U2")["part_id"], SPARKFUN)
         after = {p: p.read_bytes() for p in (validate.ROOT / "data").rglob("*") if p.is_file()}
         self.assertEqual(after, before)
+
+    def test_the_notes_change_nothing_printed_and_only_narrower_pins_get_one(self):
+        # ADR-0032: the manifest on stdout is swap_file's whatever the ranges,
+        # and a pin whose ranges are not stated gets no note.
+        _, noted, _ = self.run_main("env-monitor-modules", "U2", SPARKFUN)
+        with mock.patch.object(validate, "load_pin_domains", return_value={}):
+            code, out, err = self.run_main("env-monitor-modules", "U2", SPARKFUN)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(out, noted)
+        self.assertEqual(out, swap_part.swap_file(self.path, "U2", SPARKFUN, self.parts))
 
     def test_the_command_takes_a_manifest_file(self):
         code, out, _ = self.run_main("--manifest", str(self.path), "U3", SPARKFUN_OLED)

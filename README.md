@@ -225,6 +225,8 @@ A swapped preview also names the steps to re-read: those whose parts name the sw
 
 It also names the project's printed parts, which a swap does not change. `env-monitor-modules` names none, so its swapped preview says that no case follows the swap (ADR-0031).
 
+Under the pins it gives each moved pin's voltage range on the old part and on the alternate, from the domains in their records, and flags a pin whose new range does not hold all of the old one as narrower, telling you to check the supply fits it (ADR-0032). Swapping U2 flags `VIN`, `SDI` and `SCK`: 3 to 5 V on the Adafruit board, 1.8 to 3.6 V on the SparkFun one. It refuses nothing, since the voltage the board feeds is not in any record; `swap_part.py` prints the same flags on stderr.
+
 The wiring block also carries `diagram`, the wires drawn as Mermaid flowchart text: one box per wired ref, labelled with the part it names, one line per wire with its net and both pins, dotted where an end is not checked against a pin list (ADR-0030). A swapped preview's diagram is drawn from the swapped wiring, so its box names the alternate.
 
 ### Your own records, in one folder
