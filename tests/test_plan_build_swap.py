@@ -29,9 +29,14 @@ from test_store import load_server  # noqa: E402
 PROJECT = "env-monitor-modules"
 ADAFRUIT = "electronic/adafruit-2652-bme280-stemma-qt"
 SPARKFUN = "electronic/sparkfun-15440-bme280-qwiic"
-# Where each wired pin of U2 goes on the alternate, as OpenPartsCore's records map it.
-PINS = [{"pin": "VIN", "to": "3V3", "net": "3V3"}, {"pin": "GND", "to": "GND", "net": "GND"},
-        {"pin": "SDI", "to": "SDA", "net": "SDA1"}, {"pin": "SCK", "to": "SCL", "net": "SCL1"}]
+# Where each wired pin of U2 goes on the alternate, as OpenPartsCore's records map it,
+# with both pins' voltage ranges and the verdict (ADR-0032).
+NARROWER = {"from_v": [3.0, 5.0], "to_v": [1.8, 3.6], "voltage": "narrower"}
+PINS = [{"pin": "VIN", "to": "3V3", "net": "3V3", **NARROWER},
+        {"pin": "GND", "to": "GND", "net": "GND",
+         "from_v": None, "to_v": None, "voltage": "not stated"},
+        {"pin": "SDI", "to": "SDA", "net": "SDA1", **NARROWER},
+        {"pin": "SCK", "to": "SCL", "net": "SCL1", **NARROWER}]
 # The shipped steps whose parts name U2, and the one that names U3 (ADR-0029).
 STEPS = [1, 3, 4]
 OLED_ADAFRUIT = "electronic/adafruit-326-oled-128x64-stemma-qt"
@@ -121,10 +126,36 @@ class SwappedPreviewTests(SiblingsTestCase):
         unwired["swap"]["pins"] = []
         self.assertIn("    U2 pins: none wired\n", plan_build.render(unwired))
 
+    def test_the_text_gives_each_moved_pins_voltage(self):
+        text = plan_build.render(self.swapped())
+        self.assertIn(
+            "    U2 pins: VIN -> 3V3, GND -> GND, SDI -> SDA, SCK -> SCL\n"
+            "    U2 voltage, by each pin's domain in its record:\n"
+            "      VIN -> 3V3: 3 to 5 V -> 1.8 to 3.6 V, narrower: check the supply fits "
+            "1.8 to 3.6 V\n"
+            "      GND -> GND: no voltage stated for one pin or both\n"
+            "      SDI -> SDA: 3 to 5 V -> 1.8 to 3.6 V, narrower: check the supply fits "
+            "1.8 to 3.6 V\n"
+            "      SCK -> SCL: 3 to 5 V -> 1.8 to 3.6 V, narrower: check the supply fits "
+            "1.8 to 3.6 V\n"
+            f"    steps naming U2", text)
+        oled = plan_build.render(self.swapped(ref="U3", alternate=OLED_SPARKFUN))
+        self.assertIn("      Data -> SDA: 3 to 5 V -> 3.3 V, narrower: check the supply fits "
+                      "3.3 V\n", oled)
+        unwired = self.swapped()
+        unwired["swap"]["pins"] = []
+        self.assertNotIn("voltage, by", plan_build.render(unwired))
+
+    def test_a_flag_refuses_nothing(self):
+        # Every non-ground pin is narrower, yet the preview is read in full.
+        result = self.swapped()
+        self.assertEqual(result["status"], "preview", result.get("declined"))
+        for key in BUILD_KEYS:
+            self.assertIn(key, result)
+
     def test_the_text_names_the_steps_to_re_read(self):
         text = plan_build.render(self.swapped())
-        self.assertIn(f"    U2 pins: VIN -> 3V3, GND -> GND, SDI -> SDA, SCK -> SCL\n"
-                      f"    steps naming U2, written for {ADAFRUIT}: 1, 3, 4\n", text)
+        self.assertIn(f"    steps naming U2, written for {ADAFRUIT}: 1, 3, 4\n", text)
         oled = plan_build.render(self.swapped(ref="U3", alternate=OLED_SPARKFUN))
         self.assertIn(f"    steps naming U3, written for {OLED_ADAFRUIT}: 4\n", oled)
         self.assertNotIn("steps naming", plan_build.render(self.swapped(ref="U1")))

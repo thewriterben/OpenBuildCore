@@ -10,7 +10,9 @@ its part, and its old part takes the alternate's place among its alternates,
 so swapping back undoes it. The line's distributor hints are dropped, since
 they were for the old part. Its count moves in `requires` from the old part to
 the alternate. Each wire end on REF moves to the alternate's pin that shares a
-function with it (ADR-0024).
+function with it (ADR-0024). A moved pin whose voltage range on the
+alternate does not hold its range on the old part is noted on stderr, with
+the range to check the supply against (ADR-0032); it refuses nothing.
 
 The swap is refused, with every reason listed and nothing printed, when the
 manifest does not pass the validator, REF or the alternate is not on the
@@ -162,6 +164,24 @@ def swap_text(path: Path, text: str, ref: str, alternate: str, parts_dir: Path) 
     return out
 
 
+def narrower_notes(project: dict, ref: str, alternate: str, parts_dir: Path) -> list:
+    """One note for each wired pin of ref whose range on alternate is narrower (ADR-0032).
+
+    project is the manifest before the swap. Rows are as
+    validate.alternate_pin_map gives them, so this is called after a swap
+    has succeeded, when each is mapped.
+    """
+    functions = validate.load_pin_functions(parts_dir)
+    domains = validate.load_pin_domains(parts_dir)
+    notes = []
+    for row in validate.alternate_pin_map(project, functions):
+        if row["ref"] == ref and row["alternate"] == alternate:
+            row = {**row, **validate.swap_voltage(row, domains)}
+            if row["voltage"] == "narrower":
+                notes.append(f"note: {ref}.{validate.voltage_line(row)}")
+    return notes
+
+
 def swap_file(path: Path, ref: str, alternate: str, parts_dir: Path) -> str:
     """swap_text on a manifest file's contents."""
     return swap_text(path, Path(path).read_text(encoding="utf-8"), ref, alternate, parts_dir)
@@ -189,7 +209,8 @@ def main() -> int:
         print(str(exc), file=sys.stderr)
         return 2
     try:
-        text = swap_file(path, args.ref, args.alternate, args.parts)
+        original = Path(path).read_text(encoding="utf-8")
+        text = swap_text(path, original, args.ref, args.alternate, args.parts)
     except (OSError, UnicodeDecodeError) as exc:
         print(f"cannot read {path}: {exc}", file=sys.stderr)
         return 2
@@ -197,6 +218,8 @@ def main() -> int:
         for reason in refused.reasons:
             print(reason, file=sys.stderr)
         return 1
+    for note in narrower_notes(json.loads(original), args.ref, args.alternate, args.parts):
+        print(note, file=sys.stderr)
     sys.stdout.write(text)
     return 0
 

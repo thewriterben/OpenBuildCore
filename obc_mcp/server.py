@@ -377,7 +377,9 @@ def plan_build(project_id: str, as_of: str, max_age_days: int, swap: str = "") -
     alternates that line lists, as `scripts/plan_build.py --swap` previews it
     (ADR-0026). Nothing is written. The answer then carries a `swap` block:
     `ref`, `from`, `to`, `basis`, `pins`, where each wired pin of the
-    line's part went on the alternate (ADR-0028), and `steps`, the numbers of
+    line's part went on the alternate (ADR-0028), with both pins' voltage
+    ranges and a verdict, `narrower` where the alternate's range does not
+    hold the old one's, a flag that refuses nothing (ADR-0032), and `steps`, the numbers of
     the steps whose parts name REF, written for the old part and to re-read
     (ADR-0029), and `printed_parts`, the refs of the project's printed parts,
     which a swap does not change, empty when it names none, so no case
