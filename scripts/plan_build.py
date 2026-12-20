@@ -414,16 +414,25 @@ def i2c_of(project: dict, registry: dict) -> dict:
     ADR-0010), so a board is never one of them. Each module carries its
     record's `module.i2c`: `addresses`, every address it can answer on, and
     `default`, the one with nothing strapped; both are None when the record
-    states none. Which address a module is strapped to is in no record, so the
-    default is the address a scan of the bus should find. `unread` names each
-    other ref wired to the bus's net whose part has no record or lists no pins,
-    as the board's does: whether it answers on the bus is not known.
+    states none. Which address a module is strapped to is in no record, so
+    with nothing strapped and none of its address pins on a wire, the default
+    is the address a scan of the bus should find. Each module also carries
+    `address_pins`: each address_select pin of its record, in the record's
+    order, with the `nets` the wires put it on, in the order the wires name
+    them; None when its record lists no address_select pin. When any of them
+    is on a wire, whatever its other functions (Benji's choice of every wired
+    one), the default may not hold (Benji's choice of withdrawing it,
+    ADR-0038): the text view says so where the default is stated, and names
+    the pin and its nets without judging their names (Benji's choice), so a
+    pin wired to ground counts as any other. `unread` names each other ref wired to the bus's net whose part
+    has no record or lists no pins, as the board's does: whether it answers on
+    the bus is not known.
 
     Each pair of modules on a bus is flagged "clash" when their defaults are the
-    same, so they collide with nothing strapped, and "could clash" when the
-    defaults differ or one is not stated but their addresses overlap, so
-    strapping could make them collide (Benji's choice of the two levels). A flag
-    refuses nothing.
+    same and neither has an address pin on a wire, so they collide with nothing
+    strapped, and "could clash" when the defaults differ, one is not stated or
+    one may not hold, but their addresses overlap, so strapping could make them
+    collide (Benji's choice of the two levels). A flag refuses nothing.
 
     Each module also carries `clock`: each i2c_scl pin of its record, in the
     record's order, with the `nets` the wires put it on, in the order the wires
@@ -448,14 +457,11 @@ def i2c_of(project: dict, registry: dict) -> dict:
     if wiring is None:
         return {"status": "none_named", "reason": "the manifest's wiring is null"}
     parts = {line["ref"]: line["part_id"] for line in project.get("bom") or []}
-    buses, unlisted, clock_nets = {}, {}, {}
+    buses, unlisted, pin_nets = {}, {}, {}
     for wire in wiring:
         for end in (wire["from"], wire["to"]):
             ref, pin = end.split(".", 1)
-            record = registry.get(parts[ref])
-            functions = validate.pin_functions_of(record) if record else None
-            if functions and "i2c_scl" in functions.get(pin, ()):
-                clock_nets.setdefault((ref, pin), {}).setdefault(wire["net"], None)
+            pin_nets.setdefault((ref, pin), {}).setdefault(wire["net"], None)
     for wire in wiring:
         for end in (wire["from"], wire["to"]):
             ref, pin = end.split(".", 1)
@@ -470,7 +476,8 @@ def i2c_of(project: dict, registry: dict) -> dict:
                 "ref": ref, "pin": pin, "part_id": parts[ref],
                 "addresses": sorted(i2c["addresses_7bit"]) if i2c else None,
                 "default": i2c.get("default_7bit") if i2c else None,
-                "clock": clock_of(ref, functions, clock_nets),
+                "clock": pins_of("i2c_scl", ref, functions, pin_nets),
+                "address_pins": pins_of("address_select", ref, functions, pin_nets),
             })
     return {"status": "recorded", "buses": [
         {"net": net, "modules": list(modules.values()),
@@ -481,13 +488,19 @@ def i2c_of(project: dict, registry: dict) -> dict:
         for net, modules in buses.items()]}
 
 
-def clock_of(ref: str, functions: dict, clock_nets: dict) -> list | None:
-    """Each of a module's i2c_scl pins, in its record's order, with the nets
-    the wires put it on; None when its record lists no i2c_scl pin."""
-    pins = [pin for pin, has in functions.items() if "i2c_scl" in has]
+def pins_of(function: str, ref: str, functions: dict, pin_nets: dict) -> list | None:
+    """Each of a module's pins with `function`, in its record's order, with the
+    nets the wires put it on; None when its record lists no such pin."""
+    pins = [pin for pin, has in functions.items() if function in has]
     if not pins:
         return None
-    return [{"pin": pin, "nets": list(clock_nets.get((ref, pin), {}))} for pin in pins]
+    return [{"pin": pin, "nets": list(pin_nets.get((ref, pin), {}))} for pin in pins]
+
+
+def strapped(module: dict) -> bool:
+    """Whether any of a module's address pins is on a wire, so its default may
+    not hold (ADR-0038)."""
+    return any(pin["nets"] for pin in module.get("address_pins") or ())
 
 
 def clock_nets_of(module: dict) -> list:
@@ -528,7 +541,8 @@ def address_flags(modules: list) -> list:
     for i, first in enumerate(modules):
         for second in modules[i + 1:]:
             refs = [first["ref"], second["ref"]]
-            if first["default"] is not None and first["default"] == second["default"]:
+            if (first["default"] is not None and first["default"] == second["default"]
+                    and not strapped(first) and not strapped(second)):
                 flags.append({"refs": refs, "flag": "clash",
                               "addresses": [first["default"]]})
                 continue
@@ -553,7 +567,8 @@ def i2c_lines(i2c: dict) -> list:
         if m["addresses"] is None:
             return f"{m['ref']} address not stated"
         can = ", ".join(_hex(a) for a in m["addresses"])
-        default = "default not stated" if m["default"] is None else _hex(m["default"])
+        default = ("default not stated" if m["default"] is None
+                   else _hex(m["default"]) + (" may not hold" if strapped(m) else ""))
         return f"{m['ref']} {default} (can be {can})"
 
     count = len(i2c["buses"])
@@ -564,6 +579,7 @@ def i2c_lines(i2c: dict) -> list:
                    + ("" if bus["flags"] else "; no clash")
                    + (f"; not read, no pin list: {', '.join(bus['unread'])}"
                       if bus["unread"] else ""))
+        out.extend(address_pin_line(m) for m in bus["modules"] if strapped(m))
         for flag in bus["flags"]:
             first, second = flag["refs"]
             shared = ", ".join(_hex(a) for a in flag["addresses"])
@@ -573,6 +589,15 @@ def i2c_lines(i2c: dict) -> list:
                        f"{shared}, by strapping")
         out.extend(clock_line(flag, bus["modules"]) for flag in bus["clock_flags"])
     return out
+
+
+def address_pin_line(module: dict) -> str:
+    """A module's wired address pins as a line of the text view, each with its
+    nets, whose names are not judged (ADR-0038)."""
+    wired = [pin for pin in module["address_pins"] if pin["nets"]]
+    pins = ", ".join(f"{pin['pin']} is on {' and '.join(pin['nets'])}" for pin in wired)
+    return (f"      address pin{'s' if len(wired) > 1 else ''} wired: "
+            f"{module['ref']}'s {pins}")
 
 
 def clock_line(flag: dict, modules: list) -> str:

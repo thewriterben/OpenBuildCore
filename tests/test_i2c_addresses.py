@@ -1,6 +1,7 @@
 """Tests for the build preview's i2c block: each I2C bus the wiring makes, the
 address each module on it should answer on, and each pair that can clash
-(ADR-0034); and each clock pin wired wrong (ADR-0036).
+(ADR-0034); each clock pin wired wrong (ADR-0036); and each address pin on a
+wire, which withdraws the module's default (ADR-0038).
 
 The synthetic tests run anywhere. The shipped-data tests read OpenPartsCore and
 ProjectBINGO's list, so they run as test_plan_build's sibling tests do: skipped
@@ -8,6 +9,7 @@ on a person's machine without the siblings, failed on CI.
 """
 from __future__ import annotations
 
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -63,6 +65,19 @@ def clock(pin, *nets):
 SCL_ON_SCL = [clock("SCL", "SCL")]
 
 
+def with_address_pin(registry, part=SENSOR, name="SDO", functions=("spi_miso", "address_select")):
+    """The registry with one more pin on `part`'s record, as the BME280's SDO."""
+    registry[part]["module"]["pins"].append({"name": name, "functions": list(functions)})
+    return registry
+
+
+def wired(project, *ends, net="ADDR"):
+    """The project with a wire from the board to each of `ends` on `net`."""
+    for end in ends:
+        project["wiring"].append({"net": net, "from": "U1.D5", "to": end})
+    return project
+
+
 def rewired(change):
     """The fixture project with `change(wire)` applied to each of its wires."""
     project = declaring(["none"])
@@ -82,9 +97,11 @@ class I2cBlockTests(unittest.TestCase):
             "net": "SDA",
             "modules": [
                 {"ref": "U2", "pin": "SDA", "part_id": SENSOR,
-                 "addresses": [0x76, 0x77], "default": 0x77, "clock": SCL_ON_SCL},
+                 "addresses": [0x76, 0x77], "default": 0x77, "clock": SCL_ON_SCL,
+                 "address_pins": None},
                 {"ref": "U3", "pin": "SDA", "part_id": DISPLAY,
-                 "addresses": [0x3C, 0x3D], "default": 0x3D, "clock": SCL_ON_SCL}],
+                 "addresses": [0x3C, 0x3D], "default": 0x3D, "clock": SCL_ON_SCL,
+                 "address_pins": None}],
             "flags": [],
             "clock_flags": [],
             "unread": ["U1"]}]})
@@ -333,6 +350,116 @@ class ClockTests(unittest.TestCase):
             "      clock not wired: U4's clock pin SCL is on no wire"])
 
 
+class AddressPinTests(unittest.TestCase):
+    """A module's address pins, and the default a wired one withdraws (ADR-0038)."""
+
+    def bus(self, registry, project=None):
+        bus, = plan_build.i2c_of(project or declaring(["none"]), registry)["buses"]
+        return bus
+
+    def same_defaults(self):
+        return with_address_pin(registry_with(addresses([0x76, 0x77], 0x77),
+                                              addresses([0x76, 0x77], 0x77)))
+
+    def test_each_address_pin_is_listed_with_its_nets_in_wire_order(self):
+        registry = with_address_pin(registry_with(addresses([0x76, 0x77], 0x77),
+                                                  addresses([0x3C, 0x3D], 0x3D)))
+        with_address_pin(registry, name="A1", functions=["address_select"])
+        project = wired(declaring(["none"]), "U2.A1")
+        wired(project, "U2.A1", net="GND")
+        wired(project, "U2.A1")
+        bus = self.bus(registry, project)
+        self.assertEqual(bus["modules"][0]["address_pins"],
+                         [clock("SDO"), clock("A1", "ADDR", "GND")])
+        self.assertIsNone(bus["modules"][1]["address_pins"])
+        self.assertEqual([plan_build.strapped(m) for m in bus["modules"]], [True, False])
+        # Only the wired pin is on the line.
+        self.assertEqual(plan_build.address_pin_line(bus["modules"][0]),
+                         "      address pin wired: U2's A1 is on ADDR and GND")
+
+    def test_an_address_pin_on_no_wire_leaves_the_default_and_the_clash(self):
+        bus = self.bus(self.same_defaults())
+        self.assertEqual(bus["modules"][0]["address_pins"], [clock("SDO")])
+        self.assertFalse(plan_build.strapped(bus["modules"][0]))
+        self.assertEqual(bus["flags"], [
+            {"refs": ["U2", "U3"], "flag": "clash", "addresses": [0x77]}])
+        lines = plan_build.i2c_lines(plan_build.i2c_of(declaring(["none"]), self.same_defaults()))
+        self.assertEqual(lines[1:], [
+            "    SDA: U2 0x77 (can be 0x76, 0x77), U3 0x77 (can be 0x76, 0x77); "
+            "not read, no pin list: U1",
+            "      clash: U2 and U3 both answer on 0x77 with nothing strapped"])
+
+    def test_a_wired_address_pin_turns_a_clash_into_could_clash(self):
+        # Either module's pin is enough: where it is held is in no record.
+        for end in ("U2.SDO", "U3.SDO"):
+            with self.subTest(end=end):
+                registry = with_address_pin(self.same_defaults(), part=DISPLAY)
+                bus = self.bus(registry, wired(declaring(["none"]), end))
+                self.assertEqual([m["default"] for m in bus["modules"]], [0x77, 0x77])
+                self.assertEqual(bus["flags"], [{"refs": ["U2", "U3"], "flag": "could clash",
+                                                 "addresses": [0x76, 0x77]}])
+
+    def test_a_wired_address_pin_counts_whatever_its_other_functions(self):
+        # The OLED's DC is also a digital input, the BME280's SDO an SPI pin.
+        for functions in (["address_select"], ["address_select", "digital_in"],
+                          ["spi_miso", "address_select"]):
+            with self.subTest(functions=functions):
+                registry = with_address_pin(registry_with(addresses([0x77], 0x77),
+                                                          addresses([0x3D], 0x3D)),
+                                            name="DC", functions=functions)
+                bus = self.bus(registry, wired(declaring(["none"]), "U2.DC"))
+                self.assertTrue(plan_build.strapped(bus["modules"][0]))
+
+    def test_a_pin_with_no_address_function_withdraws_nothing(self):
+        registry = with_address_pin(self.same_defaults(), functions=["spi_miso"])
+        bus = self.bus(registry, wired(declaring(["none"]), "U2.SDO"))
+        self.assertIsNone(bus["modules"][0]["address_pins"])
+        self.assertEqual(bus["flags"][0]["flag"], "clash")
+
+    def test_the_net_name_is_not_judged(self):
+        # A net called GND is not read as a level (ADR-0036), and which address
+        # a level selects is in no record, so the default is withdrawn all the same.
+        bus = self.bus(self.same_defaults(),
+                       wired(declaring(["none"]), "U2.SDO", net="GND"))
+        self.assertEqual(bus["modules"][0]["address_pins"], [clock("SDO", "GND")])
+        self.assertEqual(bus["flags"][0]["flag"], "could clash")
+
+    def test_without_a_shared_address_a_wired_pin_flags_nothing(self):
+        registry = with_address_pin(registry_with(addresses([0x76, 0x77], 0x77),
+                                                  addresses([0x3C, 0x3D], 0x3D)))
+        bus = self.bus(registry, wired(declaring(["none"]), "U2.SDO"))
+        self.assertEqual(bus["flags"], [])
+
+    def test_a_default_not_stated_is_not_withdrawn_but_the_pin_is_named(self):
+        registry = with_address_pin(registry_with(addresses([0x76, 0x77]),
+                                                  addresses([0x3C, 0x3D], 0x3D)))
+        lines = plan_build.i2c_lines(plan_build.i2c_of(
+            wired(declaring(["none"]), "U2.SDO"), registry))
+        self.assertEqual(lines[1:], [
+            "    SDA: U2 default not stated (can be 0x76, 0x77), U3 0x3D (can be 0x3C, 0x3D); "
+            "no clash; not read, no pin list: U1",
+            "      address pin wired: U2's SDO is on ADDR"])
+
+    def test_the_text_says_the_default_may_not_hold_and_names_pin_and_net(self):
+        registry = with_address_pin(self.same_defaults(), part=DISPLAY, name="A0",
+                                    functions=["address_select"])
+        with_address_pin(registry, part=DISPLAY, name="A1", functions=["address_select"])
+        project = wired(declaring(["none"]), "U2.SDO", "U3.A0")
+        wired(project, "U3.A1", net="GND")
+        wired(project, "U3.A1", net="3V3")
+        self.assertEqual(plan_build.i2c_lines(plan_build.i2c_of(project, registry)), [
+            "  i2c: 1 bus; with nothing strapped, a scan should find each default",
+            "    SDA: U2 0x77 may not hold (can be 0x76, 0x77), "
+            "U3 0x77 may not hold (can be 0x76, 0x77); not read, no pin list: U1",
+            "      address pin wired: U2's SDO is on ADDR",
+            "      address pins wired: U3's A0 is on ADDR, A1 is on GND and 3V3",
+            "      could clash: U2 and U3 can both answer on 0x76, 0x77, by strapping"])
+
+    def test_a_module_dict_without_address_pins_reads_as_before(self):
+        # As the text tests below build them, and as a stored preview would hold them.
+        self.assertFalse(plan_build.strapped({"ref": "U2", "addresses": [0x77], "default": 0x77}))
+
+
 class I2cTextTests(WithSpec):
     def test_each_bus_and_flag_is_a_line_with_addresses_in_hex(self):
         result = {"status": "recorded", "buses": [
@@ -394,9 +521,12 @@ class ShippedI2cTests(SiblingsTestCase):
         self.assertEqual([m["clock"] for m in bus["modules"]],
                          [[clock("SCK", "SCL1")], [clock("Clk", "SCL1")]])
         self.assertEqual(bus["clock_flags"], [])
+        self.assertEqual([m["address_pins"] for m in bus["modules"]],
+                         [[clock("SDO")], [clock("DC")]])
         self.assertEqual(bus["unread"], ["U1"])
         self.assertIn("    SDA1: U2 0x77 (can be 0x76, 0x77), U3 0x3D (can be 0x3C, 0x3D); "
-                      "no clash; not read, no pin list: U1", plan_build.render(result))
+                      "no clash; not read, no pin list: U1\n  wiring: ",
+                      plan_build.render(result))
 
     def test_a_swapped_part_is_read_on_its_new_pin(self):
         for swap, ref, pin in ((("U2", "electronic/sparkfun-15440-bme280-qwiic"), "U2", "SDA"),
@@ -412,6 +542,25 @@ class ShippedI2cTests(SiblingsTestCase):
                                  [([0x76, 0x77], 0x77), ([0x3C, 0x3D], 0x3D)])
                 self.assertEqual(moved["clock"], [clock("SCL", "SCL1")])
                 self.assertEqual(result["i2c"]["buses"][0]["clock_flags"], [])
+                # The SparkFun BME280's ADR is an address pin; the SparkFun OLED has none.
+                self.assertEqual(moved["address_pins"],
+                                 [clock("ADR")] if ref == "U2" else None)
+                self.assertNotIn("may not hold", plan_build.render(result))
+
+    def test_the_bme280_with_sdo_wired_to_ground_may_not_answer_on_0x77(self):
+        project = json.loads(plan_build.catalogue_manifest("env-monitor-modules")
+                             .read_text(encoding="utf-8"))
+        project["wiring"].append({"net": "GND", "from": "U1.GND", "to": "U2.SDO"})
+        result = plan_build.preview(project, {}, self.registry, None, self.spec,
+                                    as_of=AS_OF, max_age_days=MAX_AGE, from_catalogue=True)
+        self.assertEqual(result["status"], "preview", result.get("declined"))
+        bus, = result["i2c"]["buses"]
+        self.assertEqual([m["address_pins"] for m in bus["modules"]],
+                         [[clock("SDO", "GND")], [clock("DC")]])
+        self.assertIn("    SDA1: U2 0x77 may not hold (can be 0x76, 0x77), "
+                      "U3 0x3D (can be 0x3C, 0x3D); no clash; not read, no pin list: U1\n"
+                      "      address pin wired: U2's SDO is on GND\n",
+                      plan_build.render(result))
 
     def test_the_other_shipped_projects_name_or_record_no_bus(self):
         for path in sorted(plan_build.CATALOGUE.glob("*.json")):

@@ -369,6 +369,11 @@ def plan_build(project_id: str, as_of: str, max_age_days: int, swap: str = "") -
     overlap as `could clash`; a flag refuses nothing (ADR-0034); and each
     module's `clock`, each `i2c_scl` `pin` with its `nets`, and
     `clock_flags`: `split`, `not wired` or `on a data net` (ADR-0036); and
+    each module's `address_pins`, each `address_select` `pin` with its
+    `nets`, one on a wire meaning the module's default may not hold (`default`
+    keeps the record's value; the text view says so), so that a pair with one
+    default that includes the module is `could clash`, not `clash`
+    (ADR-0038); and
     `voltage`, with its `nets`: each net's `pins` with the `range` their
     records give them, the `shared` range all of them hold, `flag` "no shared
     voltage" where they hold none, and the `not_stated` ends and `unread`
