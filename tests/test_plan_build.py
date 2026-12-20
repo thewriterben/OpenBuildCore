@@ -112,7 +112,7 @@ def codes(result: dict) -> list:
 
 
 BUILD_KEYS = ("have_and_need", "to_buy", "tools", "skills", "print", "hazards", "wiring",
-              "i2c")
+              "i2c", "voltage")
 
 
 @contextlib.contextmanager

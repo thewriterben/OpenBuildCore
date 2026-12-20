@@ -338,6 +338,72 @@ def wiring_of(project: dict, registry: dict) -> dict:
             "diagram": diagram_of(wires)}
 
 
+def voltage_of(project: dict, registry: dict) -> dict:
+    """Each net the manifest's wiring makes, with the voltage its pins' records
+    allow it, and a flag where they allow none (ADR-0037).
+
+    A wire joins its two ends, so every pin on a net is at one voltage. The
+    nets are in the order the wires first name them, each with `pins`: each
+    end on the net, in the order the wires first name it, whose part's record
+    gives the pin a voltage domain, with that domain's `range`, [min_v,
+    max_v] (validate.pin_domains_of). `shared` is the range all of them hold,
+    the highest min_v to the lowest max_v; None when they hold no voltage in
+    common, or when no pin on the net states one. A net whose pins hold no
+    voltage in common is flagged "no shared voltage": no one voltage on it is
+    in every pin's range. Only then (Benji's choice): a shared range of one
+    voltage is still one the build can meet. `not_stated` names each end whose
+    record gives its pin no domain, as ground and no_connect pins have none,
+    and `unread` each ref whose part has no record or lists no pins, as the
+    board's does (OpenPartsCore ADR-0010). Neither is judged (Benji's choice),
+    so what the board feeds a net is not checked. A flag refuses nothing.
+    """
+    if advisor.manifest_version(project) == 0:
+        return _not_recorded("a version 0 manifest has no wiring field")
+    wiring = project.get("wiring")
+    if wiring is None:
+        return {"status": "none_named", "reason": "the manifest's wiring is null"}
+    parts = {line["ref"]: line["part_id"] for line in project.get("bom") or []}
+    nets = {}
+    for wire in wiring:
+        for end in (wire["from"], wire["to"]):
+            nets.setdefault(wire["net"], {}).setdefault(end, None)
+    return {"status": "recorded",
+            "nets": [net_voltage(net, ends, parts, registry) for net, ends in nets.items()]}
+
+
+def net_voltage(net: str, ends, parts: dict, registry: dict) -> dict:
+    """One net of voltage_of: its ends' ranges, the range they share, and its flag."""
+    pins, not_stated, unread = [], [], {}
+    for end in ends:
+        ref, pin = end.split(".", 1)
+        record = registry.get(parts[ref])
+        domains = validate.pin_domains_of(record) if record else None
+        if domains is None:
+            unread.setdefault(ref, None)
+        elif domains.get(pin) is None:
+            not_stated.append(end)
+        else:
+            pins.append({"end": end, "part_id": parts[ref], "range": list(domains[pin])})
+    low = max((p["range"][0] for p in pins), default=None)
+    high = min((p["range"][1] for p in pins), default=None)
+    apart = bool(pins) and low > high
+    return {"net": net, "pins": pins,
+            "shared": [low, high] if pins and not apart else None,
+            "flag": "no shared voltage" if apart else None,
+            "not_stated": not_stated, "unread": list(unread)}
+
+
+def voltage_lines(voltage: dict) -> list:
+    """The voltage block as the text view's lines: one for each flagged net and
+    none otherwise (Benji's choice), so a preview with no flag reads as before."""
+    if voltage["status"] != "recorded":
+        return []
+    return [f"  voltage: {net['net']}: no voltage is in every pin's range: "
+            + ", ".join(f"{p['end']} {validate.volts(p['range'])}" for p in net["pins"])
+            + (f"; not read, no pin list: {', '.join(net['unread'])}" if net["unread"] else "")
+            for net in voltage["nets"] if net["flag"]]
+
+
 def i2c_of(project: dict, registry: dict) -> dict:
     """The I2C buses the manifest's wiring makes, each module on them with the
     address it should answer on, and each pair that can clash (ADR-0034).
@@ -621,6 +687,7 @@ def preview(project: dict, owned: dict, registry: dict, machines: list | None,
         "hazards": hazards_of(project),
         "wiring": wiring_of(project, registry),
         "i2c": i2c_of(project, registry),
+        "voltage": voltage_of(project, registry),
     }
 
 
@@ -849,6 +916,7 @@ def render(result: dict) -> str:
             out.append(f"    step {step['n']}: {listed(step['hazards'])}: {step['text']}")
     # Before the wiring, so the text still ends with the diagram (ADR-0030).
     out.extend(i2c_lines(result["i2c"]))
+    out.extend(voltage_lines(result["voltage"]))
     wiring = result["wiring"]
     if wiring["status"] != "recorded":
         out.append(f"  wiring: {wiring['status']}: {wiring['reason']}")

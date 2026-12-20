@@ -368,9 +368,13 @@ def plan_build(project_id: str, as_of: str, max_age_days: int, swap: str = "") -
     whose defaults differ, or where one is not stated, but whose addresses
     overlap as `could clash`; a flag refuses nothing (ADR-0034); and each
     module's `clock`, each `i2c_scl` `pin` with its `nets`, and
-    `clock_flags`: `split`, `not wired` or `on a data net` (ADR-0036). As for the
-    wiring, a version 0 manifest's `i2c` is `not_recorded` and a null wiring
-    gives `none_named`, each with a `reason` and no `buses`. "declined":
+    `clock_flags`: `split`, `not wired` or `on a data net` (ADR-0036); and
+    `voltage`, with its `nets`: each net's `pins` with the `range` their
+    records give them, the `shared` range all of them hold, `flag` "no shared
+    voltage" where they hold none, and the `not_stated` ends and `unread`
+    refs, refusing nothing (ADR-0037). As for the wiring, a version 0
+    manifest's `i2c` and `voltage` are `not_recorded` and a null wiring gives
+    `none_named`, each with a `reason` and no `buses` or `nets`. "declined":
     `declined` holds each reason with a `code`, and nothing of the build is
     in the answer.
 
