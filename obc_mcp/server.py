@@ -347,7 +347,8 @@ def plan_build(project_id: str, as_of: str, max_age_days: int, swap: str = "") -
     carries a hazard (`hazards`), and the `wiring`: each wire's net and both
     ends, each end with its part and whether `checked`, that is whether the
     part's record lists pins, with the `counts` of checked and unchecked ends
-    (ADR-0028). "declined": `declined` holds each reason with
+    (ADR-0028), and the `diagram`, the wires as Mermaid flowchart text, a
+    wire dotted unless both its ends are checked (ADR-0030). "declined": `declined` holds each reason with
     a `code`, and nothing of the build is in the answer.
 
     The project's refusal categories are checked on every call against
@@ -378,8 +379,8 @@ def plan_build(project_id: str, as_of: str, max_age_days: int, swap: str = "") -
     `ref`, `from`, `to`, `basis`, `pins`, where each wired pin of the
     line's part went on the alternate (ADR-0028), and `steps`, the numbers of
     the steps whose parts name REF, written for the old part and to re-read
-    (ADR-0029); the `wiring` is the swapped manifest's. `basis` says that the
-    build with the
+    (ADR-0029); the `wiring`, its `diagram` included, is the swapped
+    manifest's. `basis` says that the build with the
     alternate has not been reviewed: what the project declares, its steps,
     hazards, tools and skills are the ones written for the part it shipped
     with. A swap the project does not allow is declined (`swap-refused`, the

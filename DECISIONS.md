@@ -884,3 +884,27 @@ Not in this change: steps and other free text that name the part, which are not 
 - **Rewriting the step text for the alternate.** Nothing in a part record says what a step should say about it, and a rewritten step would read as reviewed when it has not been.
 - **Listing the steps in `swap_part.py`'s output as well.** Benji chose the preview only; the swap's own output says what it changed in the file, and the steps are not changed.
 - **Matching the ref or the part's name in the step text.** Free text names a part in words ("the sensor breakout"), not by ref, so a match would miss steps and catch others by chance; `parts` is the field the validator holds to the bom's refs.
+
+## ADR-0030 — the build preview draws the wiring as Mermaid text
+
+**Date:** 2026-12-20
+**Status:** accepted. The preview's `wiring` block gains `diagram` when its status is `recorded`. ADR-0028's text is left as it was.
+
+**Context.** The preview lists each wire's net and both ends (ADR-0028), and a swapped preview's list is the swapped manifest's. The studio plan's row M4 asks for a wiring diagram that follows a part change without hand edits. A list of wires is a net list, not a diagram: who reads it has to draw the picture.
+
+**Decision.**
+
+- **The block carries `diagram`, Mermaid flowchart text (Benji's choice),** built from the same wires by `diagram_of()`: one box per ref, labelled with the ref and the part its line names, in the order the wires first name them; one line per wire, labelled with its net and both pins. It is text, so the assistant can pass it on and a Markdown viewer that renders Mermaid can draw it, and two previews' diagrams can be compared line by line.
+- **A wire is drawn solid only when both its ends are `checked`,** and dotted otherwise. The picture claims no more than `counts` does: an end on a part whose record lists no pins is drawn as unbacked.
+- **Each box's id is the ref behind the prefix `ref_`, and every label is quoted,** so a ref such as `end` or `graph` is not read as a Mermaid keyword. The manifest's patterns for refs, pins, nets and part ids allow no quote or bar, so no label needs escaping; a manifest that does not match them is declined before it is previewed.
+- **A swapped preview's diagram is drawn from the swapped manifest's wiring,** as the rest of the block is: the box for the swapped ref names the alternate, and its lines name the alternate's pins.
+- **The text view prints the diagram after the wires,** under "diagram (Mermaid):". A `none_named` or `not_recorded` block has no diagram: there are no wires to draw.
+- **The MCP tool `plan_build` returns the same,** since its answer is the script's `--json` answer plus `data_source`. Still ten tools.
+
+**Consequences.** The shipped `env-monitor-modules` draws three boxes and eight dotted lines: every wire has one end on U1, a board, whose record lists no pins (OpenPartsCore ADR-0010). Swapped to the SparkFun BME280, U2's box names it and its lines read `SDA1: SDA1 to SDA`. The Mermaid text has not been put through a Mermaid renderer in this repository; its tests check the text, not a drawing.
+
+**Alternatives rejected.**
+
+- **An SVG file.** A drawing needs a layout of its own, and writing a file would end the preview's promise that it writes nothing.
+- **The diagram only behind a flag.** A caller would have to ask for the one part of the wiring meant to be read at a glance, and the block would have one more shape to tell apart.
+- **A dotted line only for the unchecked end.** Mermaid draws a line, not two half-lines; marking the whole wire is the honest reading of an end nobody has checked.

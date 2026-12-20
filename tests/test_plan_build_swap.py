@@ -129,6 +129,15 @@ class SwappedPreviewTests(SiblingsTestCase):
         self.assertIn(f"    steps naming U3, written for {OLED_ADAFRUIT}: 4\n", oled)
         self.assertNotIn("steps naming", plan_build.render(self.swapped(ref="U1")))
 
+    def test_the_diagram_is_drawn_from_the_swapped_wiring(self):
+        # ADR-0030: the box names the alternate and the lines its pins.
+        diagram = self.swapped()["wiring"]["diagram"]
+        self.assertIn(f'  ref_U2["U2: {SPARKFUN}"]', diagram)
+        self.assertIn('  ref_U1 -.-|"SDA1: SDA1 to SDA"| ref_U2', diagram)
+        self.assertNotIn(ADAFRUIT, diagram)
+        self.assertIn('  ref_U1 -.-|"SDA1: SDA1 to SDI"| ref_U2',
+                      self.unswapped()["wiring"]["diagram"])
+
     def test_the_steps_to_re_read_are_the_ones_whose_parts_name_the_line(self):
         shipped = json.loads(plan_build.catalogue_manifest(PROJECT).read_text(encoding="utf-8"))
         for ref, alternate, expected in (("U2", SPARKFUN, STEPS), ("U3", OLED_SPARKFUN, [4])):
