@@ -359,8 +359,17 @@ def plan_build(project_id: str, as_of: str, max_age_days: int, swap: str = "") -
     ends, each end with its part and whether `checked`, that is whether the
     part's record lists pins, with the `counts` of checked and unchecked ends
     (ADR-0028), and the `diagram`, the wires as Mermaid flowchart text, a
-    wire dotted unless both its ends are checked (ADR-0030). "declined": `declined` holds each reason with
-    a `code`, and nothing of the build is in the answer.
+    wire dotted unless both its ends are checked (ADR-0030); and `i2c`, with
+    `status` "recorded" and its `buses`: each I2C bus the wiring makes, each
+    module on it with the `addresses` its record says it can answer on and
+    its `default`, `unread`, the refs on the bus whose part lists no pins,
+    and `flags`, a pair whose defaults are the same as `clash` and a pair
+    whose defaults differ, or where one is not stated, but whose addresses
+    overlap as `could clash`; a flag refuses nothing (ADR-0034). As for the
+    wiring, a version 0 manifest's `i2c` is `not_recorded` and a null wiring
+    gives `none_named`, each with a `reason` and no `buses`. "declined":
+    `declined` holds each reason with a `code`, and nothing of the build is
+    in the answer.
 
     The project's refusal categories are checked on every call against
     ProjectBINGO's list, read from its file each time. `refusal.list` gives
@@ -394,8 +403,8 @@ def plan_build(project_id: str, as_of: str, max_age_days: int, swap: str = "") -
     the steps whose parts name REF, written for the old part and to re-read
     (ADR-0029), and `printed_parts`, the refs of the project's printed parts,
     which a swap does not change, empty when it names none, so no case
-    follows the swap (ADR-0031); the `wiring`, its `diagram` included, is
-    the swapped manifest's. `basis` says that the build with the
+    follows the swap (ADR-0031); the `wiring`, its `diagram` included, and
+    the `i2c` block are the swapped manifest's. `basis` says that the build with the
     alternate has not been reviewed: what the project declares, its steps,
     hazards, tools and skills are the ones written for the part it shipped
     with. A swap the project does not allow is declined (`swap-refused`, the
