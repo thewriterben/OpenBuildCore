@@ -358,6 +358,23 @@ def i2c_of(project: dict, registry: dict) -> dict:
     defaults differ or one is not stated but their addresses overlap, so
     strapping could make them collide (Benji's choice of the two levels). A flag
     refuses nothing.
+
+    Each module also carries `clock`: each i2c_scl pin of its record, in the
+    record's order, with the `nets` the wires put it on, in the order the wires
+    name them; None when its record lists no i2c_scl pin. `clock_flags`, apart
+    from the address `flags` (Benji's choice), names each clock wired wrong
+    (Benji's choice of the three): "split" when no net is common to the clocks
+    of all the modules on a bus with a wired clock, "not wired" when none of a
+    module's clock pins is on a wire, and "on a data net" when a clock pin is
+    on a net that is a bus's data net, naming the modules whose data is there,
+    as when SDA and SCL are swapped on some of the modules, each of which then
+    lands on a bus apart where no pair shows it. Which side of such a swap is
+    wrong cannot be told, so both are flagged. A record
+    does not say which clock pin goes with which data pin, so a module with two
+    is judged by whether any of its clock nets is shared. A swap on every
+    module of a bus looks like a bus wired right, unless the clocks then land
+    on another bus's data net: the board's end is not read and net names are
+    not judged. A clock flag refuses nothing either.
     """
     if advisor.manifest_version(project) == 0:
         return _not_recorded("a version 0 manifest has no wiring field")
@@ -365,7 +382,14 @@ def i2c_of(project: dict, registry: dict) -> dict:
     if wiring is None:
         return {"status": "none_named", "reason": "the manifest's wiring is null"}
     parts = {line["ref"]: line["part_id"] for line in project.get("bom") or []}
-    buses, unlisted = {}, {}
+    buses, unlisted, clock_nets = {}, {}, {}
+    for wire in wiring:
+        for end in (wire["from"], wire["to"]):
+            ref, pin = end.split(".", 1)
+            record = registry.get(parts[ref])
+            functions = validate.pin_functions_of(record) if record else None
+            if functions and "i2c_scl" in functions.get(pin, ()):
+                clock_nets.setdefault((ref, pin), {}).setdefault(wire["net"], None)
     for wire in wiring:
         for end in (wire["from"], wire["to"]):
             ref, pin = end.split(".", 1)
@@ -380,12 +404,56 @@ def i2c_of(project: dict, registry: dict) -> dict:
                 "ref": ref, "pin": pin, "part_id": parts[ref],
                 "addresses": sorted(i2c["addresses_7bit"]) if i2c else None,
                 "default": i2c.get("default_7bit") if i2c else None,
+                "clock": clock_of(ref, functions, clock_nets),
             })
     return {"status": "recorded", "buses": [
         {"net": net, "modules": list(modules.values()),
          "flags": address_flags(list(modules.values())),
+         "clock_flags": clock_flags(list(modules.values()),
+                                    {bus: list(on) for bus, on in buses.items()}),
          "unread": list(unlisted.get(net, {}))}
         for net, modules in buses.items()]}
+
+
+def clock_of(ref: str, functions: dict, clock_nets: dict) -> list | None:
+    """Each of a module's i2c_scl pins, in its record's order, with the nets
+    the wires put it on; None when its record lists no i2c_scl pin."""
+    pins = [pin for pin, has in functions.items() if "i2c_scl" in has]
+    if not pins:
+        return None
+    return [{"pin": pin, "nets": list(clock_nets.get((ref, pin), {}))} for pin in pins]
+
+
+def clock_nets_of(module: dict) -> list:
+    """Every net a module's clock pins are on, in order, without repeats."""
+    return list(dict.fromkeys(net for clock in module["clock"] or () for net in clock["nets"]))
+
+
+def clock_flags(modules: list, data_nets: dict) -> list:
+    """Each clock wired wrong on one bus, as i2c_of describes. `data_nets`
+    gives each bus's data net and the refs whose data is on it."""
+    flags = []
+    wired = [m for m in modules if clock_nets_of(m)]
+    if len(wired) > 1 and not set.intersection(*(set(clock_nets_of(m)) for m in wired)):
+        flags.append({"flag": "split", "refs": [m["ref"] for m in wired],
+                      "nets": list(dict.fromkeys(n for m in wired for n in clock_nets_of(m)))})
+    for m in modules:
+        if m["clock"] is None:
+            continue
+        if not clock_nets_of(m):
+            flags.append({"flag": "not wired", "refs": [m["ref"]],
+                          "pins": [clock["pin"] for clock in m["clock"]]})
+        on_data = [clock for clock in m["clock"]
+                   if any(net in data_nets for net in clock["nets"])]
+        if on_data:
+            flags.append({"flag": "on a data net", "refs": [m["ref"]],
+                          "pins": [clock["pin"] for clock in on_data],
+                          "nets": list(dict.fromkeys(net for clock in on_data
+                                                     for net in clock["nets"]
+                                                     if net in data_nets))})
+            flags[-1]["data"] = list(dict.fromkeys(
+                ref for net in flags[-1]["nets"] for ref in data_nets[net]))
+    return flags
 
 
 def address_flags(modules: list) -> list:
@@ -437,7 +505,25 @@ def i2c_lines(i2c: dict) -> list:
                        "with nothing strapped" if flag["flag"] == "clash" else
                        f"      could clash: {first} and {second} can both answer on "
                        f"{shared}, by strapping")
+        out.extend(clock_line(flag, bus["modules"]) for flag in bus["clock_flags"])
     return out
+
+
+def clock_line(flag: dict, modules: list) -> str:
+    """One clock flag as a line of the text view."""
+    if flag["flag"] == "split":
+        clocks = {m["ref"]: clock_nets_of(m) for m in modules}
+        on = ", ".join(f"{ref} on {' and '.join(clocks[ref])}" for ref in flag["refs"])
+        return f"      clock split: {on}"
+    ref, pins = flag["refs"][0], " and ".join(flag["pins"])
+    pin, verb = ("pins", "are") if len(flag["pins"]) > 1 else ("pin", "is")
+    if flag["flag"] == "not wired":
+        return f"      clock not wired: {ref}'s clock {pin} {pins} {verb} on no wire"
+    data = flag["data"]
+    whose = (f"{data[0]} has its" if len(data) == 1
+             else f"{', '.join(data[:-1])} and {data[-1]} have their")
+    return (f"      clock on a data net: {ref}'s clock {pin} {pins} {verb} on "
+            f"{' and '.join(flag['nets'])}, where {whose} data")
 
 
 def diagram_of(wires: list) -> str:

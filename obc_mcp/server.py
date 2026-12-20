@@ -366,7 +366,9 @@ def plan_build(project_id: str, as_of: str, max_age_days: int, swap: str = "") -
     its `default`, `unread`, the refs on the bus whose part lists no pins,
     and `flags`, a pair whose defaults are the same as `clash` and a pair
     whose defaults differ, or where one is not stated, but whose addresses
-    overlap as `could clash`; a flag refuses nothing (ADR-0034). As for the
+    overlap as `could clash`; a flag refuses nothing (ADR-0034); and each
+    module's `clock`, each `i2c_scl` `pin` with its `nets`, and
+    `clock_flags`: `split`, `not wired` or `on a data net` (ADR-0036). As for the
     wiring, a version 0 manifest's `i2c` is `not_recorded` and a null wiring
     gives `none_named`, each with a `reason` and no `buses`. "declined":
     `declined` holds each reason with a `code`, and nothing of the build is

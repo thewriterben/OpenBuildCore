@@ -998,7 +998,7 @@ Not in this change: an estimate (ADR-0020) does not move a project, and an entry
 
 **Consequences.** `env-monitor-modules` has one bus, `SDA1`: U2, the BME280, at 0x77 (can be 0x76, 0x77), and U3, the OLED, at 0x3D (can be 0x3C, 0x3D), with no flag; U1, the board, is `unread`. Swapping either for its SparkFun alternate reads it on the alternate's pin, `SDA`, with the same addresses. The other shipped projects have a null wiring or a version 0 manifest. `tests/test_i2c_addresses.py` holds each level, a default or an address set not stated, a part with no pin list or no record, a module on either end of a wire or on one bus by two pins, two buses, three modules, the text and the shipped data, swapped and not; `test_plan_build_swap.py` now expects `i2c` among the blocks a swap changes.
 
-Not in this change: `scripts/validate.py` and `scripts/swap_part.py` do not report addresses. The clock pin is not checked: a module whose data pin is on a bus is on it, wherever its `i2c_scl` pin goes. A pin with more than one function is read by its functions, not by how it is used, so a pin that is both `i2c_sda` and `spi_mosi`, wired as SPI, would be listed on an I2C bus, and two such modules with one default flagged `clash`; the manifest does not say which function a wire uses.
+Not in this change: `scripts/validate.py` and `scripts/swap_part.py` do not report addresses. The clock pin is not checked (since checked, ADR-0036): a module whose data pin is on a bus is on it, wherever its `i2c_scl` pin goes. A pin with more than one function is read by its functions, not by how it is used, so a pin that is both `i2c_sda` and `spi_mosi`, wired as SPI, would be listed on an I2C bus, and two such modules with one default flagged `clash`; the manifest does not say which function a wire uses.
 
 **Alternatives rejected.**
 
@@ -1028,3 +1028,29 @@ Not in this change: how many units of a project are estimates, which `results` g
 - **A boolean on every entry.** It would add a key, false, to every version 0 entry, which ADR-0020 rules out for a version 0 answer.
 - **A tag on the first line.** It keeps two lines a project but cannot say "if the estimates hold" without a long first line, and the text would not match `what-can-i-build`'s.
 - **Rank a project resting on an estimate lower.** ADR-0033 decided an estimate does not move a project; this change does not reopen it.
+
+## ADR-0036 — the build preview flags an I2C clock pin wired wrong
+
+**Date:** 2026-12-20
+**Status:** accepted. `plan_build.i2c_of` gives each module on a bus a `clock` and each bus `clock_flags`, so `scripts/plan_build.py`, the MCP tool `plan_build` and a swapped preview all carry them. Nothing is refused. Amends ADR-0034's "the clock pin is not checked".
+
+**Context.** ADR-0034 put a module on a bus by its data pin, "wherever its `i2c_scl` pin goes". Every module record in OpenPartsCore with an `i2c_sda` pin also lists one `i2c_scl` pin (SCK on the Adafruit BME280, Clk on the Adafruit OLED, SCL on both SparkFun boards), so where each clock is wired can be read from the manifest. A clock on the wrong net previewed as a working bus, and a module with its SDA and SCL swapped lands on a bus apart from the others, so no pair is flagged either.
+
+**Decision.**
+
+- **A clock for each module.** Each module on a bus carries `clock`: one entry for each `i2c_scl` pin of its record, in the record's order, with its `pin` and the `nets` the wires put it on, in the order the wires name them; `nets` is empty when no wire reaches it. `clock` is null when the record lists no `i2c_scl` pin, and such a module is never flagged.
+- **Three faults (Benji's choice).** `split`: two or more modules on a bus have a wired clock and no net is shared by all of their clocks; the flag names those modules and every net their clocks are on. `not wired`: none of a module's clock pins is on a wire; the flag names each clock pin. `on a data net`: a module's clock pin is on a net that is a bus's data net, as when SDA and SCL are swapped on some of the modules; the flag names those pins and nets, and in `data` the modules whose data is on them. With such a swap a module wired correctly is flagged too, since the net its clock is on now carries another module's data: which side is swapped cannot be told from the records, so the line names whose data it is rather than choosing.
+- **A shared net, not one net.** A record does not say which clock pin goes with which data pin, so a module with two I2C ports, on two buses, has its clocks on two nets. Judging a split by whether the clocks share a net, not by whether they are on one, keeps such a module from being flagged on each of its buses.
+- **Apart from the address flags (Benji's choice).** The flags go in `clock_flags`, beside `flags`, and the text view gives one line each under the bus's address lines. `flags` and the bus line's "no clash", which are about addresses, are unchanged.
+- **A flag refuses nothing,** as for the addresses (ADR-0034).
+
+**Consequences.** `env-monitor-modules` has U2's clock, SCK, and U3's, Clk, both on `SCL1`, with no clock flag, so its text preview is unchanged; its JSON gains `clock` and `clock_flags`. A swapped preview reads the alternate's clock pin, `SCL`, also on `SCL1`. `tests/test_i2c_addresses.py` covers one net, a split, an unwired clock, a swap on one module and on every module, a record with no clock pin, a clock pin on two nets, a module with two ports, the text lines and the shipped project.
+
+Not in this change: the board's end of a clock is not read, as for the data (OpenPartsCore ADR-0010), so a bus whose modules agree with each other but not with the board is not flagged. Net names are not judged either, so SDA and SCL swapped on every module of a bus look like a bus wired right: the modules' data share one net and their clocks another, and no clock is on a data net, unless that net is another bus's data net. A module whose clock is on the clock net of another module's second port, not of the port it shares data with, is not flagged a split. A pin with more than one function is still read by its functions (ADR-0034): a module wired as SPI has its `spi_sck` pin, which is also `i2c_scl`, read as an I2C clock. A pull-up on the clock is not checked.
+
+**Alternatives rejected.**
+
+- **Only a split.** It misses an unwired clock and a swap on some of the modules, which nothing else in the block shows.
+- **A split whenever the clocks are on more than one net.** It flags a module with two ports on each of its buses, though each is wired right.
+- **New kinds in `flags`.** One list would mix wiring faults with address ones, and "no clash" would need rewording.
+- **Compare each module's clock with the board's.** The board's record lists no pins, so its clock pin is not known.
