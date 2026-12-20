@@ -68,7 +68,7 @@ class SwappedPreviewTests(SiblingsTestCase):
         self.assertEqual(result["refusal"]["declared"], ["none"])
         self.assertEqual(result["swap"], {"ref": "U2", "from": ADAFRUIT, "to": SPARKFUN,
                                           "basis": plan_build.SWAP_BASIS, "pins": PINS,
-                                          "steps": STEPS})
+                                          "steps": STEPS, "printed_parts": []})
         for key in BUILD_KEYS:
             self.assertIn(key, result)
 
@@ -164,6 +164,39 @@ class SwappedPreviewTests(SiblingsTestCase):
                     self.assertIn(f"    steps naming U2, written for {ADAFRUIT}: none\n",
                                   plan_build.render(result))
 
+    def test_the_text_says_no_case_follows_the_swap(self):
+        # ADR-0031: the shipped project names no printed part, said under the steps.
+        for ref, alternate, part in (("U2", SPARKFUN, ADAFRUIT),
+                                     ("U3", OLED_SPARKFUN, OLED_ADAFRUIT)):
+            with self.subTest(ref):
+                result = self.swapped(ref=ref, alternate=alternate)
+                self.assertEqual(result["swap"]["printed_parts"], [])
+                self.assertRegex(plan_build.render(result),
+                                 rf"    steps naming {ref}, written for {part}: [^\n]*\n"
+                                 r"    printed parts: none named, so no case follows the swap\n")
+        self.assertNotIn("printed parts", plan_build.render(self.swapped(ref="U1")))
+        self.assertNotIn("printed parts", plan_build.render(self.unswapped()))
+
+    def test_a_manifests_printed_parts_are_listed_as_shipped(self):
+        shipped = json.loads(plan_build.catalogue_manifest(PROJECT).read_text(encoding="utf-8"))
+        printed = [{"ref": ref, "model": "probe-case/0.1", "params": None, "file": None,
+                    "material": "pla", "fit_critical": None} for ref in ("LID", "CASE")]
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / f"{PROJECT}.json").write_text(
+                json.dumps(dict(shipped, printed_parts=printed)), encoding="utf-8")
+            with mock.patch.object(plan_build, "CATALOGUE", Path(folder)):
+                result = self.swapped()
+                unswapped = self.unswapped()
+        self.assertEqual(result["status"], "preview", result.get("declined"))
+        self.assertEqual(result["swap"]["printed_parts"], ["LID", "CASE"])
+        # Listed, not rewritten: what the preview says is printed is the shipped list.
+        self.assertEqual(result["print"], unswapped["print"])
+        self.assertEqual([part["ref"] for part in result["print"]["printed_parts"]],
+                         ["LID", "CASE"])
+        self.assertIn(f"    steps naming U2, written for {ADAFRUIT}: 1, 3, 4\n"
+                      "    printed parts, not changed by the swap: LID, CASE\n",
+                      plan_build.render(result))
+
     def test_holding_the_shipped_part_still_meets_the_swapped_need(self):
         owned = {ADAFRUIT: 1}
         swapped, shipped = self.swapped(owned=owned), self.unswapped(owned=owned)
@@ -179,7 +212,8 @@ class SwappedPreviewTests(SiblingsTestCase):
         self.assertEqual(result["declined"][0]["errors"],
                          self.refusal_reasons("U1", SPARKFUN))
         self.assertEqual(result["swap"], {"ref": "U1", "from": None, "to": SPARKFUN,
-                                          "basis": None, "pins": None, "steps": None})
+                                          "basis": None, "pins": None, "steps": None,
+                                          "printed_parts": None})
         self.assertIsNone(result["name"])
         self.assertEqual(result["refusal"]["list"]["sha256"], self.listed["sha256"])
         for key in BUILD_KEYS:
@@ -369,6 +403,7 @@ class McpSwapTests(SiblingsTestCase):
         result.pop("data_source")
         self.assertEqual(result, self.scripts("U2", SPARKFUN))
         self.assertEqual((result["swap"]["from"], result["swap"]["to"]), (ADAFRUIT, SPARKFUN))
+        self.assertEqual(result["swap"]["printed_parts"], [])
         json.dumps(result)
 
     def test_a_refused_swap_is_the_scripts_decline(self):

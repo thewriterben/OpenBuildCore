@@ -104,6 +104,16 @@ class SwapTests(unittest.TestCase):
         self.assertEqual(bom_line(swapped, "U1"), bom_line(project, "U1"))
         self.assertEqual(swapped["steps"], project["steps"])
 
+    def test_the_printed_parts_are_unchanged(self):
+        # ADR-0031: a swap never rewrites a printed part, so a swapped preview
+        # can list the shipped ones as they are.
+        for printed in (None, [{"ref": "CASE", "model": "probe-case/0.1", "params": None,
+                                "file": None, "material": "pla",
+                                "fit_critical": ["sensor-window"]}]):
+            with self.subTest(printed=printed):
+                project = dict(manifest(), printed_parts=copy.deepcopy(printed))
+                self.assertEqual(self.swap(project)["printed_parts"], printed)
+
     def test_the_manifest_given_is_not_changed(self):
         project = manifest()
         before = copy.deepcopy(project)

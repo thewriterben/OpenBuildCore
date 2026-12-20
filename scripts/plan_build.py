@@ -525,9 +525,12 @@ def preview_swapped(project_id: str, ref: str, alternate: str, parts_dir: Path,
     each wired pin of the line's part went on the alternate, as
     validate.alternate_pin_map maps it (ADR-0028), and steps, the numbers of the
     steps whose parts name ref: their text was written for the old part and is
-    not rewritten, so they are the ones to re-read (ADR-0029). A refused swap is
-    a declined preview (`swap-refused`, with swap_part's reasons), whose block
-    has from, basis, pins and steps null. Raises
+    not rewritten, so they are the ones to re-read (ADR-0029), and printed_parts,
+    the refs of the manifest's printed parts, which a swap does not change: an
+    empty list says the project names none, so no case follows the swap
+    (ADR-0031). A refused swap is a declined preview (`swap-refused`, with
+    swap_part's reasons), whose block has from, basis, pins, steps and
+    printed_parts null. Raises
     ValueError for an id the catalogue does not hold. registry is what
     advisor.load_registry(parts_dir) gives: the swap is checked against
     parts_dir and the preview against registry, so the two must agree.
@@ -536,7 +539,7 @@ def preview_swapped(project_id: str, ref: str, alternate: str, parts_dir: Path,
 
     path = catalogue_manifest(project_id)
     swap = {"ref": ref, "from": None, "to": alternate, "basis": None, "pins": None,
-            "steps": None}
+            "steps": None, "printed_parts": None}
     original = path.read_text(encoding="utf-8")
     try:
         text = swap_part.swap_text(path, original, ref, alternate, parts_dir)
@@ -562,6 +565,11 @@ def preview_swapped(project_id: str, ref: str, alternate: str, parts_dir: Path,
         # step, so each step here has its n and a list of refs as parts.
         swap["steps"] = [step["n"] for step in manifest.get("steps") or []
                          if ref in step["parts"]]
+        # A swap rewrites a bom line, its requirement and its wire ends, never a
+        # printed part, so these are the shipped ones: none named means no case
+        # follows the swap (ADR-0031).
+        swap["printed_parts"] = [part["ref"]
+                                 for part in manifest.get("printed_parts") or []]
         result = preview_file(path, owned, registry, machines, spec_path, as_of=as_of,
                               max_age_days=max_age_days, from_catalogue=True,
                               estimated=estimated, probably_have=probably_have, text=text)
@@ -581,6 +589,11 @@ def render(result: dict) -> str:
                 f"{row['pin']} -> {row['to']}" for row in swap["pins"]) or "none wired"))
             out.append(f"    steps naming {swap['ref']}, written for {swap['from']}: " + (
                 ", ".join(str(n) for n in swap["steps"]) or "none"))
+            if swap["printed_parts"]:
+                out.append("    printed parts, not changed by the swap: "
+                           + ", ".join(swap["printed_parts"]))
+            else:
+                out.append("    printed parts: none named, so no case follows the swap")
         else:
             # As typed, so quoted as the validator quotes a value: ASCII and short.
             out.append(f"  swap asked: {validate._shown(swap['ref'])} -> "
