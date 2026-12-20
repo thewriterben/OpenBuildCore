@@ -23,6 +23,7 @@ import inspect
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -556,8 +557,9 @@ class WiringTests(WithSpec):
     def test_a_null_wiring_names_none_and_a_version_0_manifest_records_none(self):
         self.assertEqual(self.preview(declaring(["none"], wiring=None))["wiring"],
                          {"status": "none_named", "reason": "the manifest's wiring is null"})
-        self.assertEqual(self.preview(version_0(), from_catalogue=True)["wiring"]["status"],
-                         "not_recorded")
+        not_recorded = self.preview(version_0(), from_catalogue=True)["wiring"]
+        self.assertEqual(not_recorded["status"], "not_recorded")
+        self.assertNotIn("diagram", not_recorded)
 
     def test_the_text_gives_the_counts_the_unlisted_parts_and_every_wire(self):
         text = plan_build.render(self.preview(declaring(["none"])))
@@ -567,6 +569,79 @@ class WiringTests(WithSpec):
         self.assertIn("    SDA: U1.SDA -> U2.SDA", text)
         self.assertIn("wiring: none_named: the manifest's wiring is null",
                       plan_build.render(self.preview(declaring(["none"], wiring=None))))
+
+    def test_the_diagram_draws_each_part_once_and_each_wire_with_its_net_and_pins(self):
+        # ADR-0030: Mermaid text, one box per ref in first-named order, one line per wire.
+        wiring = self.preview(declaring(["none"]))["wiring"]
+        lines = wiring["diagram"].split("\n")
+        self.assertEqual(lines[0], "flowchart LR")
+        self.assertEqual([line for line in lines if line.endswith('"]')],
+                         ['  ref_U1["U1: boards/placeholder-development-board"]',
+                          f'  ref_U2["U2: {SENSOR}"]',
+                          '  ref_U3["U3: electronic/placeholder-display"]'])
+        drawn = [line for line in lines if "|" in line]
+        self.assertEqual(len(drawn), len(wiring["wires"]))
+        self.assertIn('  ref_U1 -.-|"SDA: SDA to SDA"| ref_U2', drawn)
+
+    def test_a_wire_is_drawn_solid_only_when_both_its_ends_are_checked(self):
+        registry = self.with_pins(SENSOR, ["VIN", "GND", "SDA", "SCL"])
+        registry["boards/placeholder-development-board"]["module"] = {
+            "pins": [{"name": name} for name in ("3V3", "GND", "SDA", "SCL")]}
+        result = plan_build.preview(declaring(["none"]), {}, registry, None, self.spec,
+                                    as_of=AS_OF, max_age_days=MAX_AGE)
+        for line in result["wiring"]["diagram"].split("\n"):
+            if "|" in line:
+                self.assertIn(" ---|" if line.endswith("ref_U2") else " -.-|", line)
+
+        def end(ref, pin, checked):
+            return {"end": f"{ref}.{pin}", "ref": ref, "pin": pin,
+                    "part_id": "electronic/x", "checked": checked}
+
+        for first, second, link in ((True, True, "---"), (True, False, "-.-"),
+                                    (False, True, "-.-"), (False, False, "-.-")):
+            with self.subTest(first=first, second=second):
+                diagram = plan_build.diagram_of(
+                    [{"net": "N", "from": end("A", "1", first), "to": end("end", "2", second)}])
+                self.assertEqual(diagram.split("\n")[-1], f'  ref_A {link}|"N: 1 to 2"| ref_end')
+
+    def test_boxes_come_in_the_order_the_wires_first_name_them(self):
+        def end(ref):
+            return {"end": f"{ref}.P", "ref": ref, "pin": "P",
+                    "part_id": f"electronic/{ref.lower()}", "checked": False}
+
+        diagram = plan_build.diagram_of([{"net": "N1", "from": end("Z"), "to": end("M")},
+                                         {"net": "N2", "from": end("A"), "to": end("Z")}])
+        self.assertEqual([line for line in diagram.split("\n") if line.endswith('"]')],
+                         ['  ref_Z["Z: electronic/z"]', '  ref_M["M: electronic/m"]',
+                          '  ref_A["A: electronic/a"]'])
+
+    def test_any_ref_pin_and_net_the_patterns_allow_is_quoted_or_prefixed(self):
+        patterns = validate.V1_PATTERNS
+        for kind, value in (("ref", "graph"), ("ref", "A_b"), ("net", "A.B+-1"),
+                            ("endpoint", "graph.+5V"), ("endpoint", "A_b.SDA-1"),
+                            ("part_id", "electronic/x-1.2_b")):
+            self.assertTrue(re.fullmatch(patterns[kind], value), (kind, value))
+        wire = {"net": "A.B+-1",
+                "from": {"end": "graph.+5V", "ref": "graph", "pin": "+5V",
+                         "part_id": "electronic/x-1.2_b", "checked": True},
+                "to": {"end": "A_b.SDA-1", "ref": "A_b", "pin": "SDA-1",
+                       "part_id": "electronic/x-1.2_b", "checked": True}}
+        self.assertEqual(plan_build.diagram_of([wire]).split("\n")[2:], [
+            '  ref_graph["graph: electronic/x-1.2_b"]',
+            '  ref_A_b["A_b: electronic/x-1.2_b"]',
+            '  ref_graph ---|"A.B+-1: +5V to SDA-1"| ref_A_b'])
+
+    def test_no_wires_draw_no_parts(self):
+        wiring = self.preview(declaring(["none"], wiring=[]))["wiring"]
+        self.assertEqual(wiring["diagram"].split("\n"), [
+            "flowchart LR",
+            "  %% solid: both ends checked against a pin list; dotted: one or both not"])
+
+    def test_the_text_ends_with_the_diagram(self):
+        text = plan_build.render(self.preview(declaring(["none"])))
+        self.assertIn("    SCL: U1.SCL -> U3.SCL\n    diagram (Mermaid):\n      flowchart LR\n",
+                      text)
+        self.assertTrue(text.endswith("\n        ref_U1 -.-|\"SCL: SCL to SCL\"| ref_U3"), text)
 
 
 class PreviewFileTests(WithSpec):
@@ -1049,6 +1124,15 @@ class McpToolShippedProjectsTests(SiblingsTestCase):
                 self.assertEqual(read is not None, result["status"] == "preview")
                 if read is not None:
                     self.assertTrue(read["example_data"])
+                if result.get("wiring", {}).get("status") == "recorded":
+                    self.assertTrue(result["wiring"]["diagram"].startswith("flowchart LR\n"))
+
+    def test_the_tool_draws_a_swapped_preview_from_the_swapped_wiring(self):
+        result = call_tool(self.server, "env-monitor-modules", OPC_DIR=advisor.DEFAULT_PARTS,
+                           swap="U2=electronic/sparkfun-15440-bme280-qwiic")
+        diagram = result["wiring"]["diagram"]
+        self.assertIn('  ref_U2["U2: electronic/sparkfun-15440-bme280-qwiic"]', diagram)
+        self.assertIn('  ref_U1 -.-|"SDA1: SDA1 to SDA"| ref_U2', diagram)
 
     def test_with_the_list_missing_each_shipped_project_is_declined(self):
         for path in sorted(plan_build.CATALOGUE.glob("*.json")):

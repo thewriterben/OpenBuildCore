@@ -223,6 +223,8 @@ Every preview ends with the wiring: each wire's net and both ends, and how many 
 
 A swapped preview also names the steps to re-read: those whose parts name the swapped ref, whose text was written for the part the project shipped with and is not rewritten (ADR-0029). Swapping U2 of `env-monitor-modules` names steps 1, 3 and 4.
 
+The wiring block also carries `diagram`, the wires drawn as Mermaid flowchart text: one box per wired ref, labelled with the part it names, one line per wire with its net and both pins, dotted where an end is not checked against a pin list (ADR-0030). A swapped preview's diagram is drawn from the swapped wiring, so its box names the alternate.
+
 ### Your own records, in one folder
 
 Everything above read `example/`, and said so on stderr: `note: reading example data, not a user's store`. Your own machines and inventory live in a **store**: one folder, named by the environment variable `OBC_STORE` (ADR-0013).

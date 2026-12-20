@@ -334,7 +334,35 @@ def wiring_of(project: dict, registry: dict) -> dict:
 
     wires = [{"net": wire["net"], "from": end_of(wire["from"]), "to": end_of(wire["to"])}
              for wire in wiring]
-    return {"status": "recorded", "wires": wires, "counts": counts}
+    return {"status": "recorded", "wires": wires, "counts": counts,
+            "diagram": diagram_of(wires)}
+
+
+def diagram_of(wires: list) -> str:
+    """The wires drawn as Mermaid flowchart text (ADR-0030).
+
+    One box per ref, labelled with the ref and the part it names, in the order
+    the wires first name them; one line per wire, labelled with its net and both
+    pins. A wire is drawn solid only when both its ends are checked against a pin
+    list, and dotted otherwise, so the picture claims no more than the counts do.
+    Every label is quoted and every box id is the ref behind a prefix, so a ref
+    such as `end` cannot be read as a Mermaid keyword; the manifest's patterns
+    for refs, pins, nets and part ids allow no quote or bar.
+    """
+    lines = ["flowchart LR",
+             "  %% solid: both ends checked against a pin list; dotted: one or both not"]
+    parts: dict = {}
+    for wire in wires:
+        for end in (wire["from"], wire["to"]):
+            parts.setdefault(end["ref"], end["part_id"])
+    for ref, part in parts.items():
+        lines.append(f'  ref_{ref}["{ref}: {part}"]')
+    for wire in wires:
+        start, finish = wire["from"], wire["to"]
+        link = "---" if start["checked"] and finish["checked"] else "-.-"
+        lines.append(f'  ref_{start["ref"]} {link}|"{wire["net"]}: {start["pin"]} to '
+                     f'{finish["pin"]}"| ref_{finish["ref"]}')
+    return "\n".join(lines)
 
 
 def _declined(project_id, name, refusal: dict, declines: list) -> dict:
@@ -623,6 +651,8 @@ def render(result: dict) -> str:
                                                         for ref, part in unlisted))
         for wire in wiring["wires"]:
             out.append(f"    {wire['net']}: {wire['from']['end']} -> {wire['to']['end']}")
+        out.append("    diagram (Mermaid):")
+        out.extend(f"      {line}" for line in wiring["diagram"].split("\n"))
     return "\n".join(out)
 
 
