@@ -908,3 +908,25 @@ Not in this change: steps and other free text that name the part, which are not 
 - **An SVG file.** A drawing needs a layout of its own, and writing a file would end the preview's promise that it writes nothing.
 - **The diagram only behind a flag.** A caller would have to ask for the one part of the wiring meant to be read at a glance, and the block would have one more shape to tell apart.
 - **A dotted line only for the unchecked end.** Mermaid draws a line, not two half-lines; marking the whole wire is the honest reading of an end nobody has checked.
+
+## ADR-0031 — a swapped preview says whether a case follows the swap
+
+**Date:** 2026-12-20
+**Status:** accepted. A swapped preview's `swap` block gains `printed_parts`. Nothing about printed parts is rewritten by a swap, as ADR-0025 left them; ADR-0025's, ADR-0026's and ADR-0029's text is left as it was.
+
+**Context.** Rung 2 of the studio plan's row M4 asks that the case follow a swap. A swap rewrites a bom line's part, the requirement that names it and the wire ends on it (ADR-0025), never a printed part. `env-monitor-modules`, the only catalogue project with alternates, names no printed part (`printed_parts` is null), so there is no case to follow. A swapped preview said nothing about the case: its printing block says only that the manifest names no part to print or make, the same as the unswapped preview, and a reader of the swap block could not tell whether a case had been left behind.
+
+**Decision.**
+
+- **The `swap` block lists the refs of the manifest's printed parts** (`printed_parts`, in the manifest's order). A swap changes none of them, so they are the shipped ones; nothing is judged about whether one still fits the alternate.
+- **An empty list says the project names none,** printed as "printed parts: none named, so no case follows the swap". A non-empty list is printed as "printed parts, not changed by the swap:" and the refs. A refused swap's `printed_parts` is null, as its `from`, `basis`, `pins` and `steps` are.
+- **In the swap block only (Benji's choice).** The unswapped preview's printing block already says the manifest names no part to print or make; it is unchanged. `scripts/swap_part.py` is unchanged too, and a test holds that it leaves `printed_parts` as it found them.
+- **The text view prints the line under the steps.** The MCP tool `plan_build` returns the same, since its answer is the script's `--json` answer plus `data_source`. Still ten tools.
+
+**Consequences.** Swapping U2 or U3 of the shipped `env-monitor-modules` gives an empty list and the line that no case follows the swap. No catalogue project with alternates names a printed part, so the non-empty line is reached only by the tests' own manifest. Rung 2's case stays blocked: the project's board, `boards/adafruit-qtpy-esp32s3`, has no `envelope_mm` in OpenPartsCore, so no enclosure is generated for it.
+
+**Alternatives rejected.**
+
+- **Saying it in the unswapped preview as well.** Its printing block already says the manifest names nothing to print or make; the case matters to a reader of the swap, which is where the line is.
+- **Naming the printed parts that might not fit the alternate.** A printed part names no bom ref it fits, so there is nothing to match on; listing them all, unchanged, is what is known.
+- **Rewriting a printed part for the alternate.** Nothing in a part record says how a case should change for it, and a rewritten part would read as checked when it has not been.

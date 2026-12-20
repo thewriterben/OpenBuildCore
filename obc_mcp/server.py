@@ -379,8 +379,10 @@ def plan_build(project_id: str, as_of: str, max_age_days: int, swap: str = "") -
     `ref`, `from`, `to`, `basis`, `pins`, where each wired pin of the
     line's part went on the alternate (ADR-0028), and `steps`, the numbers of
     the steps whose parts name REF, written for the old part and to re-read
-    (ADR-0029); the `wiring`, its `diagram` included, is the swapped
-    manifest's. `basis` says that the build with the
+    (ADR-0029), and `printed_parts`, the refs of the project's printed parts,
+    which a swap does not change, empty when it names none, so no case
+    follows the swap (ADR-0031); the `wiring`, its `diagram` included, is
+    the swapped manifest's. `basis` says that the build with the
     alternate has not been reviewed: what the project declares, its steps,
     hazards, tools and skills are the ones written for the part it shipped
     with. A swap the project does not allow is declined (`swap-refused`, the
