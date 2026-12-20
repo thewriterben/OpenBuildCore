@@ -1,6 +1,6 @@
 """Tests for the build preview's i2c block: each I2C bus the wiring makes, the
 address each module on it should answer on, and each pair that can clash
-(ADR-0034).
+(ADR-0034); and each clock pin wired wrong (ADR-0036).
 
 The synthetic tests run anywhere. The shipped-data tests read OpenPartsCore and
 ProjectBINGO's list, so they run as test_plan_build's sibling tests do: skipped
@@ -56,6 +56,21 @@ def addresses(found, default=None) -> dict:
     return i2c
 
 
+def clock(pin, *nets):
+    return {"pin": pin, "nets": list(nets)}
+
+
+SCL_ON_SCL = [clock("SCL", "SCL")]
+
+
+def rewired(change):
+    """The fixture project with `change(wire)` applied to each of its wires."""
+    project = declaring(["none"])
+    for wire in project["wiring"]:
+        change(wire)
+    return project
+
+
 class I2cBlockTests(unittest.TestCase):
     def i2c(self, registry, project=None):
         return plan_build.i2c_of(project or declaring(["none"]), registry)
@@ -67,10 +82,11 @@ class I2cBlockTests(unittest.TestCase):
             "net": "SDA",
             "modules": [
                 {"ref": "U2", "pin": "SDA", "part_id": SENSOR,
-                 "addresses": [0x76, 0x77], "default": 0x77},
+                 "addresses": [0x76, 0x77], "default": 0x77, "clock": SCL_ON_SCL},
                 {"ref": "U3", "pin": "SDA", "part_id": DISPLAY,
-                 "addresses": [0x3C, 0x3D], "default": 0x3D}],
+                 "addresses": [0x3C, 0x3D], "default": 0x3D, "clock": SCL_ON_SCL}],
             "flags": [],
+            "clock_flags": [],
             "unread": ["U1"]}]})
 
     def test_the_same_default_is_a_clash(self):
@@ -162,13 +178,168 @@ class I2cBlockTests(unittest.TestCase):
         self.assertEqual(self.i2c(registry, version_0())["status"], "not_recorded")
 
 
+class ClockTests(unittest.TestCase):
+    def bus(self, project, registry=None):
+        registry = registry or registry_with(addresses([0x77], 0x77), addresses([0x3D], 0x3D))
+        return plan_build.i2c_of(project, registry)["buses"]
+
+    def test_modules_with_their_clocks_on_one_net_are_not_flagged(self):
+        bus, = self.bus(declaring(["none"]))
+        self.assertEqual([m["clock"] for m in bus["modules"]], [SCL_ON_SCL, SCL_ON_SCL])
+        self.assertEqual(bus["clock_flags"], [])
+
+    def test_clocks_on_different_nets_are_a_split(self):
+        def move(wire):
+            if wire["to"] == "U3.SCL":
+                wire["net"] = "SCL2"
+        bus, = self.bus(rewired(move))
+        self.assertEqual(bus["modules"][1]["clock"], [clock("SCL", "SCL2")])
+        self.assertEqual(bus["clock_flags"],
+                         [{"flag": "split", "refs": ["U2", "U3"], "nets": ["SCL", "SCL2"]}])
+        self.assertEqual(bus["flags"], [])
+
+    def test_a_clock_pin_on_no_wire_is_not_wired_and_no_split(self):
+        project = declaring(["none"])
+        project["wiring"] = [w for w in project["wiring"] if w["to"] != "U3.SCL"]
+        bus, = self.bus(project)
+        self.assertEqual(bus["modules"][1]["clock"], [clock("SCL")])
+        self.assertEqual(bus["clock_flags"],
+                         [{"flag": "not wired", "refs": ["U3"], "pins": ["SCL"]}])
+
+    def test_swapped_data_and_clock_put_each_clock_on_a_data_net(self):
+        # U3's SDA and SCL wires swapped: U3 is a bus of its own on the net
+        # named SCL, so no pair and no split shows it; the clocks do.
+        def swap(wire):
+            if wire["to"] in ("U3.SDA", "U3.SCL"):
+                wire["to"] = "U3.SCL" if wire["to"] == "U3.SDA" else "U3.SDA"
+        first, second = self.bus(rewired(swap))
+        self.assertEqual([(bus["net"], [m["ref"] for m in bus["modules"]])
+                          for bus in (first, second)], [("SDA", ["U2"]), ("SCL", ["U3"])])
+        # U2 is wired as it was, but the net its clock is on now carries U3's data.
+        self.assertEqual(first["clock_flags"], [
+            {"flag": "on a data net", "refs": ["U2"], "pins": ["SCL"], "nets": ["SCL"],
+             "data": ["U3"]}])
+        self.assertEqual(second["clock_flags"], [
+            {"flag": "on a data net", "refs": ["U3"], "pins": ["SCL"], "nets": ["SDA"],
+             "data": ["U2"]}])
+        lines = plan_build.i2c_lines({"status": "recorded", "buses": [first, second]})
+        self.assertEqual([line for line in lines if "clock" in line], [
+            "      clock on a data net: U2's clock pin SCL is on SCL, where U3 has its data",
+            "      clock on a data net: U3's clock pin SCL is on SDA, where U2 has its data"])
+
+    def test_a_record_with_no_clock_pin_gives_no_clock_and_no_flag(self):
+        # U2's record lists no clock pin; U3, after it, is still checked.
+        registry = registry_with(addresses([0x77], 0x77), addresses([0x3D], 0x3D))
+        registry[SENSOR]["module"]["pins"] = [
+            pin for pin in registry[SENSOR]["module"]["pins"] if pin["name"] != "SCL"]
+        project = declaring(["none"])
+        project["wiring"] = [w for w in project["wiring"] if w["to"] != "U2.SCL"]
+        bus, = self.bus(project, registry)
+        self.assertIsNone(bus["modules"][0]["clock"])
+        self.assertEqual(bus["clock_flags"], [])
+        project["wiring"] = [w for w in project["wiring"] if w["to"] != "U3.SCL"]
+        bus, = self.bus(project, registry)
+        self.assertEqual(bus["clock_flags"],
+                         [{"flag": "not wired", "refs": ["U3"], "pins": ["SCL"]}])
+
+    def test_a_clock_on_two_nets_that_shares_one_is_no_split(self):
+        project = declaring(["none"])
+        project["wiring"].append({"net": "SCL2", "from": "U1.SCL", "to": "U3.SCL"})
+        bus, = self.bus(project)
+        self.assertEqual(bus["modules"][1]["clock"], [clock("SCL", "SCL", "SCL2")])
+        self.assertEqual(bus["clock_flags"], [])
+
+    def two_bus_registry(self):
+        # The sensor has two I2C ports; the record does not pair the pins.
+        registry = registry_with(addresses([0x77], 0x77), addresses([0x3D], 0x3D))
+        registry[SENSOR]["module"] = module(
+            [("VIN", ["power_in"]), ("GND", ["ground"]), ("SDA_A", ["i2c_sda"]),
+             ("SCL_A", ["i2c_scl"]), ("SDA_B", ["i2c_sda"]), ("SCL_B", ["i2c_scl"])],
+            addresses([0x77], 0x77))
+        return registry
+
+    def two_bus_project(self):
+        project = declaring(["none"])
+        project["wiring"] = [
+            {"net": "SDA1", "from": "U1.SDA", "to": "U2.SDA_A"},
+            {"net": "SCL1", "from": "U1.SCL", "to": "U2.SCL_A"},
+            {"net": "SDA2", "from": "U2.SDA_B", "to": "U3.SDA"},
+            {"net": "SCL2", "from": "U2.SCL_B", "to": "U3.SCL"}]
+        return project
+
+    def test_a_module_on_two_buses_is_no_split_on_either(self):
+        first, second = self.bus(self.two_bus_project(), self.two_bus_registry())
+        self.assertEqual([[m["ref"] for m in bus["modules"]] for bus in (first, second)],
+                         [["U2"], ["U2", "U3"]])
+        self.assertEqual(first["modules"][0]["clock"],
+                         [clock("SCL_A", "SCL1"), clock("SCL_B", "SCL2")])
+        self.assertEqual((first["clock_flags"], second["clock_flags"]), ([], []))
+
+    def test_of_two_clock_pins_only_the_one_on_a_data_net_is_named(self):
+        project = self.two_bus_project()
+        project["wiring"][3] = {"net": "SDA2", "from": "U2.SCL_B", "to": "U3.SDA"}
+        project["wiring"].append({"net": "SCL2", "from": "U1.SCL", "to": "U3.SCL"})
+        first, second = self.bus(project, self.two_bus_registry())
+        # U3's clock, now on SCL2 alone, shares no net with U2's: a split too.
+        self.assertEqual(second["clock_flags"], [
+            {"flag": "split", "refs": ["U2", "U3"], "nets": ["SCL1", "SDA2", "SCL2"]},
+            {"flag": "on a data net", "refs": ["U2"], "pins": ["SCL_B"], "nets": ["SDA2"],
+             "data": ["U2", "U3"]}])
+        self.assertEqual(plan_build.clock_line(second["clock_flags"][0], second["modules"]),
+                         "      clock split: U2 on SCL1 and SDA2, U3 on SCL2")
+
+    def test_a_module_with_one_of_two_clock_pins_wired_is_not_flagged_unwired(self):
+        project = self.two_bus_project()
+        project["wiring"] = [w for w in project["wiring"] if w["net"] != "SCL1"]
+        first, second = self.bus(project, self.two_bus_registry())
+        self.assertEqual(first["modules"][0]["clock"],
+                         [clock("SCL_A"), clock("SCL_B", "SCL2")])
+        self.assertEqual((first["clock_flags"], second["clock_flags"]), ([], []))
+
+    def test_a_module_with_no_clock_wired_names_each_clock_pin(self):
+        project = self.two_bus_project()
+        project["wiring"] = [w for w in project["wiring"] if "SCL" not in w["net"]]
+        first, second = self.bus(project, self.two_bus_registry())
+        flag = {"flag": "not wired", "refs": ["U2"], "pins": ["SCL_A", "SCL_B"]}
+        self.assertEqual(first["clock_flags"], [flag])
+        self.assertIn(flag, second["clock_flags"])
+        self.assertEqual(plan_build.clock_line(flag, first["modules"]),
+                         "      clock not wired: U2's clock pins SCL_A and SCL_B are on no wire")
+
+    def test_a_swap_on_every_module_is_not_seen(self):
+        # Every module's data on the net called SCL and its clock on SDA: the
+        # board's end is not read and net names are not judged (ADR-0036).
+        def swap(wire):
+            if wire["to"].endswith((".SDA", ".SCL")):
+                wire["to"] = wire["to"][:-3] + ("SCL" if wire["to"].endswith("SDA") else "SDA")
+        bus, = self.bus(rewired(swap))
+        self.assertEqual(bus["net"], "SCL")
+        self.assertEqual(bus["clock_flags"], [])
+
+    def test_each_clock_flag_is_a_line_under_the_bus(self):
+        modules = [{"ref": "U2", "addresses": [0x77], "default": 0x77,
+                    "clock": [clock("SCK", "SCL1")]},
+                   {"ref": "U3", "addresses": [0x3D], "default": 0x3D,
+                    "clock": [clock("Clk", "SCL2", "SDA1")]},
+                   {"ref": "U4", "addresses": [0x40], "default": 0x40,
+                    "clock": [clock("SCL")]}]
+        result = {"status": "recorded", "buses": [{
+            "net": "SDA1", "modules": modules, "flags": [], "unread": [],
+            "clock_flags": plan_build.clock_flags(modules, {"SDA1": ["U2", "U3", "U4"]})}]}
+        self.assertEqual(plan_build.i2c_lines(result)[2:], [
+            "      clock split: U2 on SCL1, U3 on SCL2 and SDA1",
+            "      clock on a data net: U3's clock pin Clk is on SDA1, "
+            "where U2, U3 and U4 have their data",
+            "      clock not wired: U4's clock pin SCL is on no wire"])
+
+
 class I2cTextTests(WithSpec):
     def test_each_bus_and_flag_is_a_line_with_addresses_in_hex(self):
         result = {"status": "recorded", "buses": [
             {"net": "SDA1", "modules": [
                 {"ref": "U2", "addresses": [0x76, 0x77], "default": 0x77},
                 {"ref": "U3", "addresses": [0x08, 0x3D], "default": 0x08}], "flags": [],
-             "unread": ["U1"]},
+             "clock_flags": [], "unread": ["U1"]},
             {"net": "SDA2", "modules": [
                 {"ref": "U4", "addresses": [0x77], "default": 0x77},
                 {"ref": "U5", "addresses": [0x76, 0x77], "default": 0x77},
@@ -176,7 +347,7 @@ class I2cTextTests(WithSpec):
                 {"ref": "U7", "addresses": None, "default": None}],
              "flags": [{"refs": ["U4", "U5"], "flag": "clash", "addresses": [0x77]},
                        {"refs": ["U5", "U6"], "flag": "could clash", "addresses": [0x76]}],
-             "unread": []}]}
+             "clock_flags": [], "unread": []}]}
         self.assertEqual(plan_build.i2c_lines(result), [
             "  i2c: 2 buses; with nothing strapped, a scan should find each default",
             "    SDA1: U2 0x77 (can be 0x76, 0x77), U3 0x08 (can be 0x08, 0x3D); no clash; "
@@ -220,6 +391,9 @@ class ShippedI2cTests(SiblingsTestCase):
                           for m in bus["modules"]],
                          [("U2", "SDI", [0x76, 0x77], 0x77), ("U3", "Data", [0x3C, 0x3D], 0x3D)])
         self.assertEqual(bus["flags"], [])
+        self.assertEqual([m["clock"] for m in bus["modules"]],
+                         [[clock("SCK", "SCL1")], [clock("Clk", "SCL1")]])
+        self.assertEqual(bus["clock_flags"], [])
         self.assertEqual(bus["unread"], ["U1"])
         self.assertIn("    SDA1: U2 0x77 (can be 0x76, 0x77), U3 0x3D (can be 0x3C, 0x3D); "
                       "no clash; not read, no pin list: U1", plan_build.render(result))
@@ -236,6 +410,8 @@ class ShippedI2cTests(SiblingsTestCase):
                 self.assertEqual((moved["part_id"], moved["pin"]), (swap[1], pin))
                 self.assertEqual([(m["addresses"], m["default"]) for m in modules],
                                  [([0x76, 0x77], 0x77), ([0x3C, 0x3D], 0x3D)])
+                self.assertEqual(moved["clock"], [clock("SCL", "SCL1")])
+                self.assertEqual(result["i2c"]["buses"][0]["clock_flags"], [])
 
     def test_the_other_shipped_projects_name_or_record_no_bus(self):
         for path in sorted(plan_build.CATALOGUE.glob("*.json")):
