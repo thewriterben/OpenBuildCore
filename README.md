@@ -55,7 +55,7 @@ Shopping list (assuming you build them one at a time):
 
 `--simultaneous` if you want them all to exist at once — then the same list says **3x**, because shortfalls sum instead of parts being reused between builds. The basis is always stated, never assumed (ADR-0004). `--for a,b` shops for chosen projects only.
 
-To see which project is nearest to built, `advisor.py what-should-i-build` ranks them all: ready ones first, then fewest lines missing, fewest units short and most of your inventory used, each line showing the values it was ranked by (ADR-0033).
+To see which project is nearest to built, `advisor.py what-should-i-build` ranks them all: ready ones first, then fewest lines missing, fewest units short and most of your inventory used, each line showing the values it was ranked by (ADR-0033). With a version 1 inventory a project that rests on an estimate gets a third line saying so; its place does not change (ADR-0035).
 
 Also: `advisor.py inventory`, `advisor.py gaps <project-id>`, and `--json` on any command.
 

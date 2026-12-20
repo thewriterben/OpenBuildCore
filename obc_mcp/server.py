@@ -191,7 +191,8 @@ def what_can_i_build() -> dict:
     last those with a made part no declared machine can make. Within a
     status: fewest `lines_missing` (gaps plus filament classes with no
     spool), then fewest `units_short`, then most `inventory_lines_used`,
-    then project id.
+    then project id. With a version 1 inventory each entry also carries the
+    result's `rests_on_estimate`, which does not move it (ADR-0035).
 
     With a version 1 inventory each answer also says what it rests on
     (ADR-0020). An estimated unit (weighed, read from a label, guessed from a

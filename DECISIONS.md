@@ -1005,3 +1005,26 @@ Not in this change: `scripts/validate.py` and `scripts/swap_part.py` do not repo
 - **A validator report.** The validator checks a manifest's shape and its references; addresses are about the build, and a report there would not reach the MCP tool or a swapped preview.
 - **Refuse a clash.** A strap the records do not see can already have fixed it, so a refusal could block a build that works.
 - **One level.** Flagging only equal defaults hides a pair that strapping can make collide; flagging every overlap as a clash says the shipped build fails when it does not.
+
+## ADR-0035 — a ranking entry says whether its project rests on an estimate
+
+**Date:** 2026-12-20
+**Status:** accepted. `advisor.rank_entry` copies `rests_on_estimate` from the result it ranks, so `advisor.py what-should-i-build`, its `--json`, and the `ranking` of obc_mcp's `what_can_i_build` carry it. Nothing moves in the order. Amends what ADR-0033 left out of its entries.
+
+**Context.** ADR-0033 ranks projects by what they hold, and with a version 1 inventory an estimated unit holds like a counted one (ADR-0020): a project held up by a weighed bin ranks beside one built from counted parts, and the ranking did not say which was which. The result under `results` already carried `rests_on_estimate`; the ranking dropped it.
+
+**Decision.**
+
+- **Like the results (Benji's choice).** An entry has `rests_on_estimate` exactly when its result does: with a version 1 inventory, true or false; with a version 0 inventory, no key, so a version 0 ranking is what it was (ADR-0020's rule that a version 0 answer gains no key).
+- **A third line in the text (Benji's choice).** A project that rests on an estimate gets a third line under its two, in the words `what-can-i-build` prints for the same result: "buildable if the estimates hold: some of the units it uses are an estimate, not a count" where the project is buildable, "some of the units it uses are an estimate, not a count" where it is not (a part short, or a filament class with no spool). Which wording is read from the status: `MISSING PARTS` and `BLOCKED` are the two `status_of` gives a project that is not buildable, one with a gap or with a filament class no spool supplies.
+- **Shown, not sorted by.** The order is ADR-0033's. An estimated unit is still a unit held, and a count can be off either way.
+
+**Consequences.** The shipped example inventory is version 0, so the shipped ranking, text and `--json`, is unchanged; the key appears once an inventory is version 1. `tests/test_ranking.py` holds the copied key, its absence for version 0, that it moves nothing, a version 1 inventory carried from `read_inventory` through `evaluate` to the ranking, and the third line in both wordings, a project held up only by its filament, and the key and the line from the command and the MCP tool with a version 1 inventory.
+
+Not in this change: how many units of a project are estimates, which `results` gives line by line (`qty_estimated`); and `probably_have`, which is about gaps and never makes a project buildable.
+
+**Alternatives rejected.**
+
+- **A boolean on every entry.** It would add a key, false, to every version 0 entry, which ADR-0020 rules out for a version 0 answer.
+- **A tag on the first line.** It keeps two lines a project but cannot say "if the estimates hold" without a long first line, and the text would not match `what-can-i-build`'s.
+- **Rank a project resting on an estimate lower.** ADR-0033 decided an estimate does not move a project; this change does not reopen it.

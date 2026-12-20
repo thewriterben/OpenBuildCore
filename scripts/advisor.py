@@ -719,13 +719,18 @@ def rank_entry(result: dict) -> dict:
     count, so it adds none. `inventory_lines_used` is how many distinct owned
     parts the needs take; optional lines never decide a build, so they are
     not counted.
+
+    `rests_on_estimate` is copied from the result, so an entry has it exactly
+    when the result does: with a version 1 inventory, not a version 0 one
+    (ADR-0020). It is shown, not sorted by: an estimate does not move a
+    project (ADR-0035).
     """
     used = {
         a["part_id"]
         for record in result["satisfied"] + result["gaps"]
         for a in record["allocated"]
     }
-    return {
+    entry = {
         "project": result["project"],
         "name": result["name"],
         "status": status_of(result),
@@ -734,6 +739,9 @@ def rank_entry(result: dict) -> dict:
         "units_short": sum(gap["qty_short"] for gap in result["gaps"]),
         "inventory_lines_used": len(used),
     }
+    if "rests_on_estimate" in result:
+        entry["rests_on_estimate"] = result["rests_on_estimate"]
+    return entry
 
 
 def rank(results: list[dict]) -> list[dict]:
@@ -742,7 +750,8 @@ def rank(results: list[dict]) -> list[dict]:
     By status group (RANK_GROUPS), then fewest lines missing, then fewest
     units short, then most inventory lines used, then project id, so the
     order is total and the same inputs always give the same ranking. Each
-    entry carries `rank`, from 1, and the values it was sorted by.
+    entry carries `rank`, from 1, and the values it was sorted by, and
+    `rests_on_estimate` where the result has it, which does not move it.
     """
     entries = sorted(
         (rank_entry(r) for r in results),
@@ -753,11 +762,16 @@ def rank(results: list[dict]) -> list[dict]:
 
 
 def render_ranking(entries: list[dict]) -> None:
-    """The ranking as text, one project a line."""
+    """The ranking as text: two lines a project, and a third when it rests on
+    an estimate, in the words `render` uses for it."""
     for e in entries:
         print(f"{e['rank']:>3}. [{e['status']}] {e['project']}  ({e['name']})")
         print(f"       missing {e['lines_missing']} line(s), {e['units_short']} unit(s) "
               f"short; uses {e['inventory_lines_used']} inventory line(s)")
+        if e.get("rests_on_estimate"):
+            # `status_of` gives these two labels exactly when parts are short.
+            buildable = e["status"] not in ("MISSING PARTS", "BLOCKED")
+            print(f"       {estimate_verdict({'buildable': buildable})}")
 
 
 def estimate_verdict(result: dict) -> str:
