@@ -730,7 +730,7 @@ def rank_entry(result: dict) -> dict:
         "name": result["name"],
         "status": status_of(result),
         "lines_missing": len(result["gaps"]) + sum(
-            1 for line in result.get("filament", []) if line["status"] == "missing"),
+            1 for line in result["filament"] if line["status"] == "missing"),
         "units_short": sum(gap["qty_short"] for gap in result["gaps"]),
         "inventory_lines_used": len(used),
     }

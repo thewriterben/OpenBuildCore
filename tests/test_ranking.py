@@ -78,6 +78,23 @@ class EntryTests(unittest.TestCase):
             "lines_missing": 1, "units_short": 3, "inventory_lines_used": 1})
 
 
+class TextTests(unittest.TestCase):
+
+    def test_each_entry_prints_its_rank_status_and_values_in_their_places(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            advisor.render_ranking(advisor.rank([
+                result("near", gaps=[gap(4, "a")], filament=["missing"]),
+                result("ready", satisfied=[held("a", "b")]),
+            ]))
+        self.assertEqual(out.getvalue().splitlines(), [
+            "  1. [BUILDABLE] ready  (Project ready)",
+            "       missing 0 line(s), 0 unit(s) short; uses 2 inventory line(s)",
+            "  2. [MISSING PARTS] near  (Project near)",
+            "       missing 2 line(s), 4 unit(s) short; uses 1 inventory line(s)",
+        ])
+
+
 class OrderTests(unittest.TestCase):
 
     def test_the_groups_come_in_order_whatever_the_counts(self):
@@ -184,6 +201,8 @@ class ShippedDataTests(unittest.TestCase):
                                    "(Environmental monitor with local display)")
         self.assertEqual(lines[1].strip(),
                          "missing 0 line(s), 0 unit(s) short; uses 5 inventory line(s)")
+        self.assertEqual(lines[7].strip(),
+                         "missing 1 line(s), 0 unit(s) short; uses 0 inventory line(s)")
         self.assertEqual(len(lines), 2 * len(SHIPPED_ORDER))
 
     def test_what_can_i_build_is_unchanged(self):
