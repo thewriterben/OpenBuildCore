@@ -630,6 +630,68 @@ class StructureTests(_Case):
                 library, dict(library, name=library["name"].lower())])),
              "more than once (ignoring case)"))
 
+    def test_with_no_source_the_sketch_is_a_name_and_a_path_is_refused(self):
+        # The name is looked up in Accelerapp, so a path would lead nowhere (ADR-0039).
+        self.assertIsNone(fixture()["firmware"]["source"])
+        paths = ("firmware/env_monitor_modules", "env_monitor_modules.ino",
+                 "env_monitor_modules/env_monitor_modules.ino")
+        for sketch in paths:
+            with self.subTest("no source", sketch=sketch):
+                errors = self.check(changed((("firmware", "sketch"), sketch)))
+                self.assertEqual(len(errors), 1, errors)
+                self.assertRefused(errors, f': firmware.sketch: "{sketch}" is not a bare name',
+                                   "looked up by name", "(ADR-0039)")
+        # An error elsewhere in the block does not hide this one.
+        errors = self.check(changed((("firmware", "board"), "U9"),
+                                    (("firmware", "sketch"), paths[0])))
+        self.assertEqual([e.split(": ")[1] for e in errors], ["firmware.board", "firmware.sketch"])
+        # With a source it stays a path, and a name is a path of one segment.
+        given = {"url": "https://example.org/sketches", "sha256": SHA}
+        for sketch in (*paths, "env_monitor_modules"):
+            with self.subTest("a source", sketch=sketch):
+                self.assertAccepted(self.check(changed(
+                    (("firmware", "source"), given), (("firmware", "sketch"), sketch))))
+
+    def test_a_sketch_that_another_rule_refuses_has_one_error(self):
+        for sketch, refusal in (
+                ("../env_monitor_modules", "climbs out of the project folder"),
+                ("/etc/env_monitor_modules", "is absolute"),
+                ("firmware/a sketch", "does not match the path segment pattern"),
+                ("firmware/nul", "a Windows device name"),
+                ("firmware/blink.bin", "which marks an executable or a firmware image"),
+                ("firmware/notes.txt", "is not allowed here")):
+            with self.subTest(sketch):
+                errors = self.check(changed((("firmware", "sketch"), sketch)))
+                self.assertEqual(len(errors), 1, errors)
+                self.assertRefused(errors, ": firmware.sketch: ", refusal)
+        # One that is not text has one error too: there is no '/' to look for in it.
+        for sketch in (5, None, ["env_monitor_modules"]):
+            with self.subTest(sketch):
+                errors = self.check(changed((("firmware", "sketch"), sketch)))
+                self.assertEqual(len(errors), 1, errors)
+                self.assertRefused(errors, ": firmware.sketch: ")
+        # A missing source is a missing key, and says nothing of the sketch.
+        errors = self.check(changed((("firmware", "source"), DELETE),
+                                    (("firmware", "sketch"), "firmware/env_monitor_modules")))
+        self.assertEqual(len(errors), 1, errors)
+        self.assertNotIn("sketch", errors[0])
+
+    def test_env_monitor_modules_is_shipped_with_its_firmware(self):
+        # Accelerapp looks the sketch up by this name, so a new name on either
+        # side alone stops the project's build. The whole entry is checked
+        # against the registry by CI's validate step.
+        path = ROOT / "data" / "projects" / "env-monitor-modules.json"
+        errors = validate.check_project(path, set(), set(), {}, {})
+        self.assertEqual([e for e in errors if ": firmware" in e], [])
+        entry = json.loads(path.read_text(encoding="utf-8"))
+        firmware = entry["firmware"]
+        self.assertIsNone(firmware["source"])
+        self.assertEqual(firmware["sketch"], "env_monitor_modules")
+        self.assertEqual(firmware["core"], {"name": "esp32:esp32", "version": "4.0.0"})
+        self.assertEqual({line["ref"]: line["part_id"] for line in entry["bom"]}[firmware["board"]],
+                         "boards/adafruit-qtpy-esp32s3")
+        self.assertEqual([test["kind"] for test in firmware["tests"]], ["bus-scan", "reading"])
+
     def test_a_file_that_cannot_be_read_is_refused_without_a_crash(self):
         head = '{"schema_version": 1, "name": '
         self.refuses(
