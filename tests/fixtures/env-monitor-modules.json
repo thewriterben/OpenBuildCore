@@ -151,7 +151,7 @@
     "source": null,
     "framework": "arduino",
     "board": "U1",
-    "sketch": "firmware/env_monitor_modules",
+    "sketch": "env_monitor_modules",
     "core": {"name": "placeholder:avr", "version": "1.8.6"},
     "libraries": [{"name": "Placeholder Climate Sensor", "version": "2.0.1"}],
     "secrets": null,

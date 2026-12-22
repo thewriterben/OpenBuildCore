@@ -683,7 +683,8 @@ V1_OPTIONAL_KEYS = {"requirement"}
 
 # A path names a file inside the project folder, of a type its use allows
 # (exact and lowercase). "" stands for a last segment with no extension: a
-# sketch is an Arduino sketch folder or its .ino file.
+# sketch is an Arduino sketch folder or its .ino file. Where firmware.source is
+# null, the sketch is a name instead (ADR-0039): firmware_rules holds that.
 V1_PATH_USES = {
     "printed": (("stl", "3mf", "step", "stp"),
                 "a printed part's file ends in .stl, .3mf, .step or .stp"),
@@ -768,6 +769,9 @@ V1_RULES_BEYOND_SCHEMA = (
     "manifest with steps has a safety block; current_ma.min is not above its max.",
     "firmware.board is a bom ref whose part is a board (boards/); library names "
     "(ignoring case) and secret names do not repeat.",
+    "With a null firmware.source, firmware.sketch is the name of a sketch Accelerapp "
+    "carries, with no '/' and no extension; the name is checked for shape only, not "
+    "against Accelerapp (ADR-0039).",
     "Rungs 1 and 2, the guided tiers, have no mains: no mains supply, no mains hazard "
     "and no mains-named net. At rungs 3 and 4, mains is declared as a mains hazard in "
     "safety.hazards.",
@@ -932,6 +936,10 @@ class _ManifestV1:
 
     def bad(self, where: str, message: str) -> None:
         self.errors.append(f"{self.path.name}: {where or f'({self.noun})'}: {message}")
+
+    def refused(self, where: str) -> bool:
+        """Whether the value at `where` already has an error of its own."""
+        return any(e.startswith(f"{self.path.name}: {where}: ") for e in self.errors)
 
     # -- structure ------------------------------------------------------------
 
@@ -1560,6 +1568,15 @@ class _ManifestV1:
             elif not (isinstance(part, str) and part.startswith("boards/")):
                 self.bad("firmware.board", f"{_shown(board)} is {_shown(part)}, which is not a "
                          "board (a boards/ part)")
+        # Null, not missing: a missing key is refused as one. A value the path
+        # rules refused keeps its one error.
+        sketch = firmware.get("sketch")
+        if (firmware.get("source", "missing") is None and isinstance(sketch, str)
+                and ("/" in sketch or "." in sketch)
+                and not self.refused("firmware.sketch")):
+            self.bad("firmware.sketch", f"{_shown(sketch)} is not a bare name; with "
+                     "firmware.source null the sketch is looked up by name, so it has no '/' "
+                     "and no extension (ADR-0039)")
         names = (_as_dict(library).get("name") for library in _as_list(firmware.get("libraries")))
         repeated = _repeats(name.lower() for name in names if isinstance(name, str))
         if repeated:

@@ -1104,3 +1104,28 @@ Not in this change: the preview does not say which address the module answers on
 - **A note only, keeping `clash`.** Two modules with one default, one of them strapped away, would still be called a collision.
 - **Only pins whose sole function is `address_select`.** No record has one: SDO and ADR are also `spi_miso`, and DC is also `digital_in`, so nothing would be judged.
 - **Read the level from the net's name.** Net names are not judged (ADR-0036), and which address a level selects is in no field of a record.
+
+## ADR-0039 — with no source, a project's sketch is looked up by name
+
+**Date:** 2026-12-22
+**Status:** accepted. `env-monitor-modules` gets the catalogue's first firmware block, and `scripts/validate.py` refuses a `firmware.sketch` that is not a bare name when `firmware.source` is null.
+
+**Context.** A version 1 manifest's `firmware` block has `source`, null or a link with its SHA-256, and `sketch`, which the checks take as a path inside the project folder. Nothing said what a null `source` means. The catalogue keeps each project as one JSON file, so a project there has no folder to hold a sketch, and the format's own test example gave the path `firmware/env_monitor_modules` with a null `source`. The sketch for `env-monitor-modules` is in Accelerapp, beside the check that reads its output (Benji's choice). Accelerapp's `firmware-build` looks `sketch` up among the sketches in its own package, capitals included, and refuses a `source` that is not null.
+
+**Decision.**
+
+- **A null `source` means the sketch is looked up by name (Benji's choice).** `sketch` is then the name of a sketch that Accelerapp carries.
+- **A path is refused there (Benji's choice).** With a null `source`, a `sketch` with a `/` or an extension is an error. A `sketch` that another rule already refuses gets no second error.
+- **With a `source`, `sketch` stays a path,** under the rules it had. Nothing builds such a manifest yet.
+- **The name is checked for shape only,** as a printed model's id is (ADR-0010). A name that Accelerapp does not carry passes here, and `firmware-build` refuses it.
+- **The manifest does not fix the sketch's bytes.** The commit of Accelerapp that builds it does, and the build's record lists the sketch's files with their hashes.
+
+**Consequences.** `env-monitor-modules` names the sketch `env_monitor_modules`, the board `U1`, the core `esp32:esp32` 4.0.0, the flash method `usb-serial`, and two tests, a bus scan and a reading. `libraries` is null because the sensor's driver is inside the sketch's folder. The entry's description now says what the firmware does, that it does not use the display, and that no board has run it. With the core installed, Accelerapp at `070ef818` compiles the sketch from the entry for both of the board ids it accepts. The test example gives the bare name. A manifest with a null `source` and a path, accepted until now, is refused; no catalogue entry was one. `tests/test_manifest_v1.py` holds the rule, the one error and the entry's block.
+
+Not in this change: a way for a project to keep sketch files of its own, which the format would need a way to say; and the build preview, which does not mention the firmware. A copy made by `scripts/swap_part.py` keeps the firmware block as it is. `U1` names no alternate, so a swap cannot put another board under this sketch.
+
+**Alternatives rejected.**
+
+- **Only write the rule down.** A manifest that Accelerapp refuses would pass here, and the mistake would show at its first build.
+- **Give `source` the sketch's link and hash.** That fixes the bytes, but a build would have to fetch a file, and the sketch could come from another commit than the check that reads its output.
+- **Keep the sketch in this repository.** What it prints and the check that reads it have to change together, and the check is in Accelerapp.
