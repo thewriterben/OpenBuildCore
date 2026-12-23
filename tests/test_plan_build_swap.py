@@ -197,6 +197,19 @@ class SwappedPreviewTests(SiblingsTestCase):
                     self.assertIn(f"    steps naming U2, written for {ADAFRUIT}: none\n",
                                   plan_build.render(result))
 
+    def test_a_step_that_names_no_part_is_not_one_to_re_read(self):
+        # Its parts is null. The preview once read that as a list, and stopped.
+        shipped = json.loads(plan_build.catalogue_manifest(PROJECT).read_text(encoding="utf-8"))
+        first, *rest = shipped["steps"]
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / f"{PROJECT}.json").write_text(
+                json.dumps(dict(shipped, steps=[dict(first, parts=None), *rest])),
+                encoding="utf-8")
+            with mock.patch.object(plan_build, "CATALOGUE", Path(folder)):
+                result = self.swapped()
+        self.assertEqual(result["status"], "preview", result.get("declined"))
+        self.assertEqual(result["swap"]["steps"], [3, 4])
+
     def test_the_text_says_no_case_follows_the_swap(self):
         # ADR-0031: the shipped project names no printed part, said under the steps.
         for ref, alternate, part in (("U2", SPARKFUN, ADAFRUIT),
