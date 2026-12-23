@@ -1129,3 +1129,34 @@ Not in this change: a way for a project to keep sketch files of its own, which t
 - **Only write the rule down.** A manifest that Accelerapp refuses would pass here, and the mistake would show at its first build.
 - **Give `source` the sketch's link and hash.** That fixes the bytes, but a build would have to fetch a file, and the sketch could come from another commit than the check that reads its output.
 - **Keep the sketch in this repository.** What it prints and the check that reads it have to change together, and the check is in Accelerapp.
+
+## ADR-0040 — a project's assembly steps are given in order, with the hash its build record is opened with
+
+**Date:** 2026-12-22
+**Status:** accepted. `scripts/build_steps.py` and the MCP tool `build_steps` are new. `scripts/plan_build.py` gives the previews it gave, with two faults fixed.
+
+**Context.** A version 1 manifest holds every assembly step (ADR-0008), and nothing here gave them. The preview gives the text of a step only where the step carries a hazard (ADR-0014): one of the five steps of `env-monitor-modules`, and neither of the two of `webcam-stand`. An assistant that walks a person through a build had the parts, the wiring and the warnings, and not what to do. Two values for the build's record were missing too. Oh-Ben-Claw opens a build record with a project name that ends in a version and with the manifest's SHA-256. Nothing here gave that hash, and a manifest has no version field.
+
+**Decision.**
+
+- **Every step is given, in order, by a script and by an MCP tool.** A step comes with its text, its parts by name, its tools, its pictures, its check, the range when the check is a meter reading, and its hazards. The project's own tools and hazards come too, since a project can name a tool that no step names: `webcam-stand` names calipers.
+- **A project the preview declines gets no steps.** The refusal list, the declaration, the manifest and a swap are checked by the preview's own functions, so what the preview declines is declined here for the same reasons. A decline gives its reasons and nothing of the build: no step, no hash and no name for a record.
+- **A field left null is given as null, and named.** A version 1 manifest has every field, null where its author had nothing to say (ADR-0008), so a null does not say that nothing is needed. Each step lists in `none_named` which of its `parts`, `tools`, `pictures` and `check.against` are null. A null `reading` is not listed: it says that the check is not a meter reading. Where a whole manifest gives no steps, the answer says whether its `steps` is null or it is a version 0 manifest, which has no such field.
+- **A swap is taken, and the steps it touches are marked (Benji's choice).** It is the swap the preview takes (ADR-0026). The steps then name the alternate, and each step whose `parts` name the swapped ref says which part its text was written for. The text is not changed.
+- **The hash is the SHA-256 of the manifest file's own bytes,** from the one read that gives the steps. Accelerapp takes it the same way when it saves a bus scan, so the two can be compared. With a swap it is still the shipped file's, because a swap writes no file. `provenance.derived_from.sha256` is to be taken the same way: nothing had said how, and nothing here writes that field yet.
+- **The record's project name is the id and the first 12 characters of that hash (Benji's choice),** such as `env-monitor-modules/c71a5e0aff71`. It changes by itself whenever the file changes, and does not read like a version number.
+- **A step's name in the record is `step-` and its number (Benji's choice).** The record ties the name to one exact file, so a build picked up in a later session shows which step it stopped at.
+- **It takes no date, and reads neither the inventory nor the machines.** A step does not depend on what a person owns.
+- **Two faults of the preview are fixed.** A swap stopped with a traceback when a step's `parts` was null; such a step is not one to re-read. A `--manifest` file that is not there, or that cannot be opened, gave a traceback and exit code 1, which means a decline; it now gives a message and exit code 2.
+
+**Consequences.** The MCP server has eleven tools. Oh-Ben-Claw's build record has no field for a swap, and an open one is found again by the hash alone, so a build picked up later has to be given its swap again; the tool's description says so. Any change to the file, a space included, gives another hash and another name, and a record opened before the change is not found by the new hash. A step whose text speaks of a part that its `parts` do not name is not marked, as in ADR-0029. `tests/test_build_steps.py` holds that every shipped project is answered as the preview answers it, that a decline gives nothing of the build, and that the names fit what the build record takes.
+
+Not in this change: pictures and meter readings, which the answer passes on where a manifest has them, and no shipped manifest has any; and Oh-Ben-Claw's example configuration, which does not list this tool yet.
+
+**Alternatives rejected.**
+
+- **Put the steps in `plan_build`'s answer.** The preview needs a date and reads the inventory, and a step depends on neither.
+- **Hash the content and not the bytes,** in the canonical JSON form the studio plan sets for records, so that a change of spacing would not count. Accelerapp's hash of the same file is of its bytes, and the two would not match.
+- **Give a manifest a version field, kept by hand.** It would be right only while every edit remembered it.
+- **Rewrite the steps for the alternate.** ADR-0029 rejected it: a rewritten step would read as reviewed when it has not been.
+- **Give a null field without naming it.** A reader who sees no tools would take it that none is needed.

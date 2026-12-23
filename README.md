@@ -235,6 +235,35 @@ After the I2C block, the preview checks each net's voltage (ADR-0037): each pin 
 
 The wiring block also carries `diagram`, the wires drawn as Mermaid flowchart text: one box per wired ref, labelled with the part it names, one line per wire with its net and both pins, dotted where an end is not checked against a pin list (ADR-0030). A swapped preview's diagram is drawn from the swapped wiring, so its box names the alternate.
 
+### The assembly steps, in order
+
+```
+python scripts/build_steps.py env-monitor-modules
+```
+
+```
+env-monitor-modules: Environment monitor from modules
+  refusal list: ...\ProjectBINGO\v3\specs\REFUSAL-CATEGORIES.md  sha256 708a9d735975363112ea8b7776cac06d8f302560907a1760443e2a087b178c45
+  manifest: sha256 c71a5e0aff710be030a5a84c1cd3b1be646b96e6637e2cc04527e0a7e7627ebd (SHA-256 of the manifest file's own bytes)
+  build record: project env-monitor-modules/c71a5e0aff71
+  tools: usb-data-cable
+  hazards: level low; project: electrical (low)
+  step 1 (step-1 in a build record): Lay out the board, the sensor breakout and one four-way lead, and check that all three are here.
+    part U1: 1 x adafruit-qtpy-esp32s3 (boards/adafruit-qtpy-esp32s3), controller
+    ...
+    check: presence, passes: user-confirms
+    hazards: none
+    none named: tools, pictures, check.against
+```
+
+That is `build-steps` (ADR-0040): every step of one project, each with its parts by name, its tools, its pictures, its check, the range when the check is a meter reading, and its hazards. `--json` gives the same as data, and the MCP server gives it as its `build_steps` tool. It takes no date and reads neither your inventory nor your machines, because a step does not depend on what you own.
+
+A project the preview declines gets no steps, for the same reasons and with the same exit code, 1. A request it cannot read gives exit code 2. Where the manifest leaves a step's parts, tools, pictures or what its check is held against null, the step's `none named` line says so: nobody has written it down, which is not to say that none is needed. A version 0 manifest has no steps, and the answer says that they are not recorded.
+
+The `manifest` and `build record` lines are for the record Oh-Ben-Claw keeps of a build. It is opened with the manifest's SHA-256 and with a project name that ends in a version. A manifest has no version, so the name ends in the first 12 characters of the hash and changes when the file does. `step-1`, `step-2` and so on are the steps' names in that record.
+
+`--swap U2=electronic/sparkfun-15440-bme280-qwiic` gives the steps with the alternate, as it previews the build with it. Each step whose parts name U2 then says which part its text was written for; the text is not changed. The hash is still the shipped file's, so a build record does not show the swap.
+
 ### Your own records, in one folder
 
 Everything above read `example/`, and said so on stderr: `note: reading example data, not a user's store`. Your own machines and inventory live in a **store**: one folder, named by the environment variable `OBC_STORE` (ADR-0013).

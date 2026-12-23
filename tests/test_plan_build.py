@@ -877,6 +877,7 @@ class CommandLineTests(SiblingsTestCase):
             "both": (self.a_project(), "--manifest", "x.json", *dated),
             "an unknown id": ("no-such-project", *dated),
             "a path as an id": ("../projects/" + self.a_project(), *dated),
+            "a file that is not there": ("--manifest", str(ROOT / "no-such-file.json"), *dated),
             "a date that is not one": (self.a_project(), "--as-of", "today",
                                        "--max-age-days", "90"),
         }.items():

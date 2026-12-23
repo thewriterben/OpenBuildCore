@@ -649,15 +649,75 @@ def _declined(project_id, name, refusal: dict, declines: list) -> dict:
             "status": "declined", "declined": declines, "refusal": refusal}
 
 
-def _read_list(spec_path: Path) -> tuple[dict | None, list]:
+# How the reason ends when a caller gives nothing: what is then not given.
+NOT_PREVIEWED = "no project is previewed"
+
+
+def _read_list(spec_path: Path, so: str) -> tuple[dict | None, list]:
     try:
         return read_refusal_list(spec_path), []
     except RefusalListError as exc:
         return None, [{
             "code": "refusal-list-unreadable",
             "reason": (f"{exc}. The declared categories cannot be checked against the "
-                       "list, and the check is never skipped, so no project is previewed"),
+                       f"list, and the check is never skipped, so {so}"),
         }]
+
+
+def refusal_of(project: dict, from_catalogue: bool, spec_path: Path,
+               so: str = NOT_PREVIEWED) -> tuple[dict, list]:
+    """The refusal check on a manifest the validator has passed: the refusal
+    block, and every reason the project is declined, empty when it is not.
+
+    build_steps asks here too, so it gives no steps for a project the preview
+    declines (ADR-0040). so says what the caller does not give without a list.
+    """
+    refusal_list, declines = _read_list(spec_path, so)
+    refusal, more = check_declaration(project, from_catalogue, refusal_list)
+    return refusal, declines + more
+
+
+def refusal_unread(spec_path: Path, decline: dict,
+                   so: str = NOT_PREVIEWED) -> tuple[dict, list]:
+    """The same pair for a manifest that was not read as a build: decline, and
+    a list that cannot be read too, with the list's block as far as it was read."""
+    refusal_list, declines = _read_list(spec_path, so)
+    declines.append(decline)
+    return {"list": None if refusal_list is None else {
+        "path": refusal_list["path"], "sha256": refusal_list["sha256"],
+        "hash_basis": refusal_list["hash_basis"],
+        "categories_listed": len(refusal_list["categories"]),
+    }, "declared": None, "declared_by": None,
+        "basis": "the manifest was not read", "categories": None}, declines
+
+
+def manifest_invalid(manifest_path: Path, errors: list) -> dict:
+    """The decline of a manifest the validator does not pass."""
+    return {
+        "code": "manifest-invalid",
+        "reason": (f"{manifest_path.name} does not pass the manifest validator, so "
+                   "nothing in it is read as a build"),
+        "errors": errors,
+    }
+
+
+def read_manifest(manifest_path: Path, registry: dict,
+                  text: str | None = None) -> tuple[dict | None, dict | None]:
+    """A manifest the validator passes, with None; or None, with the decline.
+
+    When text is given, it is read in place of the file's contents, under the
+    file's name, as validate.check_project checks it.
+    """
+    provides = {part: frozenset(advisor.capabilities_of(entry))
+                for part, entry in registry.items()}
+    capabilities = set().union(*provides.values())
+    pins = {part: names for part, entry in registry.items()
+            if (names := validate.pins_of(entry)) is not None}
+    errors = validate.check_project(manifest_path, set(registry), capabilities, provides,
+                                    pins, text=text)
+    if errors:
+        return None, manifest_invalid(manifest_path, errors)
+    return json.loads(manifest_path.read_text(encoding="utf-8") if text is None else text), None
 
 
 def preview(project: dict, owned: dict, registry: dict, machines: list | None,
@@ -678,9 +738,7 @@ def preview(project: dict, owned: dict, registry: dict, machines: list | None,
     A declined preview holds the reasons and the refusal block and nothing of
     the build.
     """
-    refusal_list, declines = _read_list(spec_path)
-    refusal, more = check_declaration(project, from_catalogue, refusal_list)
-    declines += more
+    refusal, declines = refusal_of(project, from_catalogue, spec_path)
     if declines:
         return _declined(project.get("id"), project.get("name"), refusal, declines)
 
@@ -717,17 +775,8 @@ def preview(project: dict, owned: dict, registry: dict, machines: list | None,
 
 
 def _not_read(project_id: str, spec_path: Path, decline: dict) -> dict:
-    """A preview declined before the manifest was read as a build: decline, and
-    a list that cannot be read too, with the list's block as far as it was read."""
-    refusal_list, declines = _read_list(spec_path)
-    declines.append(decline)
-    refusal = {"list": None if refusal_list is None else {
-        "path": refusal_list["path"], "sha256": refusal_list["sha256"],
-        "hash_basis": refusal_list["hash_basis"],
-        "categories_listed": len(refusal_list["categories"]),
-    }, "declared": None, "declared_by": None,
-        "basis": "the manifest was not read", "categories": None}
-    return _declined(project_id, None, refusal, declines)
+    """A preview declined before the manifest was read as a build."""
+    return _declined(project_id, None, *refusal_unread(spec_path, decline))
 
 
 def preview_file(manifest_path: Path, owned: dict, registry: dict, machines: list | None,
@@ -740,21 +789,9 @@ def preview_file(manifest_path: Path, owned: dict, registry: dict, machines: lis
     contents and under the file's name; the file is not read (ADR-0026).
     """
     manifest_path = Path(manifest_path)
-    provides = {part: frozenset(advisor.capabilities_of(entry))
-                for part, entry in registry.items()}
-    capabilities = set().union(*provides.values())
-    pins = {part: names for part, entry in registry.items()
-            if (names := validate.pins_of(entry)) is not None}
-    errors = validate.check_project(manifest_path, set(registry), capabilities, provides,
-                                    pins, text=text)
-    if errors:
-        return _not_read(manifest_path.stem, spec_path, {
-            "code": "manifest-invalid",
-            "reason": (f"{manifest_path.name} does not pass the manifest validator, so "
-                       "nothing in it is read as a build"),
-            "errors": errors,
-        })
-    project = json.loads(manifest_path.read_text(encoding="utf-8") if text is None else text)
+    project, decline = read_manifest(manifest_path, registry, text)
+    if decline:
+        return _not_read(manifest_path.stem, spec_path, decline)
     return preview(project, owned, registry, machines, spec_path, as_of=as_of,
                    max_age_days=max_age_days, from_catalogue=from_catalogue,
                    estimated=estimated, probably_have=probably_have)
@@ -794,6 +831,25 @@ def parse_swap(text: str) -> tuple[str, str]:
     return ref, alternate
 
 
+def swap_refused(ref: str, alternate: str, reasons: list,
+                 so: str = "nothing is previewed") -> dict:
+    """The decline of a swap the project does not allow."""
+    return {
+        "code": "swap-refused",
+        "reason": (f"{validate._shown(ref)} cannot be swapped for "
+                   f"{validate._shown(alternate)}, so {so}"),
+        "errors": reasons,
+    }
+
+
+def steps_naming(project: dict, ref: str) -> list:
+    """The numbers of the steps whose parts name ref: the ones written for the
+    part a swap of ref replaces (ADR-0029). A step whose parts is null names
+    no part, so it is not one of them."""
+    return [step["n"] for step in project.get("steps") or []
+            if ref in (step["parts"] or [])]
+
+
 def preview_swapped(project_id: str, ref: str, alternate: str, parts_dir: Path,
                     owned: dict, registry: dict, machines: list | None, spec_path: Path, *,
                     as_of: str, max_age_days: int, estimated: dict | None = None,
@@ -826,12 +882,8 @@ def preview_swapped(project_id: str, ref: str, alternate: str, parts_dir: Path,
     try:
         text = swap_part.swap_text(path, original, ref, alternate, parts_dir)
     except swap_part.SwapRefused as refused:
-        result = _not_read(project_id, spec_path, {
-            "code": "swap-refused",
-            "reason": (f"{validate._shown(ref)} cannot be swapped for "
-                       f"{validate._shown(alternate)}, so nothing is previewed"),
-            "errors": refused.reasons,
-        })
+        result = _not_read(project_id, spec_path,
+                           swap_refused(ref, alternate, refused.reasons))
     else:
         manifest = json.loads(original)
         swap["from"] = next(line["part_id"] for line in manifest["bom"]
@@ -847,10 +899,7 @@ def preview_swapped(project_id: str, ref: str, alternate: str, parts_dir: Path,
                         for row in validate.alternate_pin_map(
                             manifest, validate.load_pin_functions(parts_dir))
                         if row["ref"] == ref and row["alternate"] == alternate]
-        # swap_text has validated the swapped manifest, and a swap changes no
-        # step, so each step here has its n and a list of refs as parts.
-        swap["steps"] = [step["n"] for step in manifest.get("steps") or []
-                         if ref in step["parts"]]
+        swap["steps"] = steps_naming(manifest, ref)
         # A swap rewrites a bom line, its requirement and its wire ends, never a
         # printed part, so these are the shipped ones: none named means no case
         # follows the swap (ADR-0031).
@@ -861,6 +910,23 @@ def preview_swapped(project_id: str, ref: str, alternate: str, parts_dir: Path,
                               estimated=estimated, probably_have=probably_have, text=text)
     result["swap"] = swap
     return result
+
+
+def refusal_lines(result: dict) -> list:
+    """The refusal list that was read and, for a declined result, every reason."""
+    spec = result["refusal"]["list"]
+    out = ["  refusal list: " + (f"{spec['path']}  sha256 {spec['sha256']}" if spec
+                                 else "NOT READ")]
+    if result["status"] == "declined":
+        out.append("  DECLINED")
+        for decline in result["declined"]:
+            out.append(f"    - {decline['reason']}.")
+            out.extend(f"        {error}" for error in decline.get("errors", ()))
+    return out
+
+
+def hazard_names(items: list) -> str:
+    return ", ".join(f"{h['kind']} ({h['level']})" for h in items) or "none"
 
 
 def render(result: dict) -> str:
@@ -887,14 +953,8 @@ def render(result: dict) -> str:
             # As typed, so quoted as the validator quotes a value: ASCII and short.
             out.append(f"  swap asked: {validate._shown(swap['ref'])} -> "
                        f"{validate._shown(swap['to'])}")
-    spec = result["refusal"]["list"]
-    out.append("  refusal list: " + (f"{spec['path']}  sha256 {spec['sha256']}" if spec
-                                     else "NOT READ"))
+    out.extend(refusal_lines(result))
     if result["status"] == "declined":
-        out.append("  DECLINED")
-        for decline in result["declined"]:
-            out.append(f"    - {decline['reason']}.")
-            out.extend(f"        {error}" for error in decline.get("errors", ()))
         return "\n".join(out)
 
     refusal = result["refusal"]
@@ -934,11 +994,10 @@ def render(result: dict) -> str:
     if hazards["status"] != "recorded":
         out.append(f"  hazards: {hazards['status']}: {hazards['reason']}")
     else:
-        def listed(items: list) -> str:
-            return ", ".join(f"{h['kind']} ({h['level']})" for h in items) or "none"
-        out.append(f"  hazards: level {hazards['level']}; project: {listed(hazards['project'])}")
+        out.append(f"  hazards: level {hazards['level']}; "
+                   f"project: {hazard_names(hazards['project'])}")
         for step in hazards["steps"]:
-            out.append(f"    step {step['n']}: {listed(step['hazards'])}: {step['text']}")
+            out.append(f"    step {step['n']}: {hazard_names(step['hazards'])}: {step['text']}")
     # Before the wiring, so the text still ends with the diagram (ADR-0030).
     out.extend(i2c_lines(result["i2c"]))
     out.extend(voltage_lines(result["voltage"]))
@@ -1038,7 +1097,7 @@ def main() -> int:
         else:
             result = preview_file(manifest_path, held["owned"], registry, machines, args.spec,
                                   from_catalogue=from_catalogue, **dated)
-    except ValueError as exc:
+    except (OSError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         return 2
     print(json.dumps(result, indent=2) if args.json else render(result))

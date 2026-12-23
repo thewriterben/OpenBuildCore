@@ -35,6 +35,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import advisor  # noqa: E402
+import build_steps as build_steps_lib  # noqa: E402
 import machines as machines_lib  # noqa: E402
 import plan_build as plan_build_lib  # noqa: E402
 import store  # noqa: E402
@@ -336,11 +337,12 @@ def sourcing_export(as_of: str, max_age_days: int, project_ids: str = "",
 
 
 def _refusal_spec() -> Path:
-    """The refusal list plan_build reads: the file OBC_REFUSAL_SPEC names, else
-    the one in the ProjectBINGO checkout beside this repository.
+    """The refusal list plan_build and build_steps read: the file
+    OBC_REFUSAL_SPEC names, else the one in the ProjectBINGO checkout beside
+    this repository.
 
     There is no fallback from one to the other. A variable that is set names
-    the list, so a file it names that cannot be read declines every preview,
+    the list, so a file it names that cannot be read declines every project,
     and an empty value is a path that cannot be read.
     """
     named = os.environ.get(SPEC_ENV)
@@ -442,6 +444,73 @@ def plan_build(project_id: str, as_of: str, max_age_days: int, swap: str = "") -
     if result["status"] == "preview":
         result["data_source"] = _data_source("inventory", "machines")
     return result
+
+
+@server.tool()
+def build_steps(project_id: str, swap: str = "") -> dict:
+    """The assembly steps of one catalogue project, in order, to guide a build.
+
+    The answer is what `scripts/build_steps.py` gives for the same project
+    (ADR-0040). Read `status` first. "declined": `declined` holds each reason
+    with a `code`, and no step is in the answer. The checks are `plan_build`'s
+    own, made again on every call, so a project it declines is declined here.
+    Report the reasons, and do not work round them by reading the manifest
+    another way. "answered": the project passed them, and `steps` follows.
+
+    `steps.status` is "recorded", with every step in `items`, or
+    "none_named" or "not_recorded", with a `reason`: the project then has no
+    steps to give. Say so; do not make any up.
+
+    Give the steps in their order, one at a time. Each has:
+
+    - `n`, its number, and `text`, what its author wrote.
+    - `parts`, what is handled. A part `listed_in` "bom" has its `ref`,
+      `part_id`, the registry's `name` for it, `role`, `qty` and `optional`,
+      true where the build can go without it. One in "printed_parts" has its
+      `ref`, `model`, `file` and `material`.
+    - `tools`, and `pictures`, each a `path` with the file's `sha256`.
+    - `check`, made before the next step: its `kind`, what it is held
+      `against`, and `pass`, how it passes. "user-confirms": ask the person,
+      and wait for the answer. "in-range": the person takes a meter reading,
+      which must lie from `min` to `max` of `reading`, null for any other
+      check.
+    - `hazards`: say them before the step. An empty list is the author's
+      statement that the step has none.
+    - `none_named`, which of `parts`, `tools`, `pictures` and `check.against`
+      the author left null. Nobody has written them down, which does not mean
+      that none is needed: say that it is not recorded, and do not give a
+      guess as the project's own.
+    - `written_for`, for a swap, below.
+
+    `tools` and `hazards` beside `steps` are the whole project's, as in
+    `plan_build`; one may be there and in no step.
+
+    For a build record in Oh-Ben-Claw, `record_project` is the `project` and
+    `manifest_sha256` the `manifest_sha256` of `build_record_open`, and a
+    step's `record_step` is the `step` of `build_record_append`. A manifest
+    has no version, so `record_project` ends in the first characters of the
+    hash, and changes when the file does. A build record has no field for a
+    swap: when a build is picked up again, ask which part the person has, and
+    give the same `swap`.
+
+    `swap` is what `plan_build` takes, and is to be the one its preview was
+    given. The parts are then the swapped build's, and the words of the steps
+    are not changed. `written_for` is the part the project shipped with, on
+    each step whose `parts` name REF, and null on every other: read such a
+    step against the part the person has before giving it. The `swap` block
+    has `ref`, `from`, `to`, `basis`, which says that the build with the
+    alternate has not been reviewed, and `steps`, the numbers of those steps;
+    on a decline all but `ref` and `to` are null. `manifest_sha256` is the
+    shipped manifest's, with a swap or without.
+
+    `project_id` is an id from `list_projects`. This writes nothing and
+    reaches no network. It reads neither the inventory nor the machines, so
+    the answer carries no `data_source`.
+    """
+    manifest_path = plan_build_lib.catalogue_manifest(project_id)
+    swapped = plan_build_lib.parse_swap(swap) if swap else None
+    return build_steps_lib.build_steps(manifest_path, _parts_dir(), _refusal_spec(),
+                                       from_catalogue=True, swap=swapped)
 
 
 def _machines() -> list:

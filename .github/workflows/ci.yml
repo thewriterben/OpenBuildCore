@@ -118,6 +118,18 @@ jobs:
             exit 1
           fi
 
+      # The assembly steps are held to the same list: exit 0 gives them, and
+      # with no list to read none are given.
+      - name: The assembly steps answer, and are withheld without the list
+        working-directory: OpenBuildCore
+        run: |
+          set -euo pipefail
+          python scripts/build_steps.py env-monitor-modules
+          if python scripts/build_steps.py env-monitor-modules --spec no-such-list.md; then
+            echo "build-steps gave steps with no refusal list to read"
+            exit 1
+          fi
+
       # A proposal made from typed lines and previewed, as the README shows.
       # The maker writes only the file it is given, so that goes in the
       # runner's temp folder. The second half is the refusal: a typed estimate
