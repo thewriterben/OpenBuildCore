@@ -1156,7 +1156,7 @@ Not in this change: pictures and meter readings, which the answer passes on wher
 **Alternatives rejected.**
 
 - **Put the steps in `plan_build`'s answer.** The preview needs a date and reads the inventory, and a step depends on neither.
-- **Hash the content and not the bytes,** so that a change of spacing would not count. Accelerapp's hash of the same file is of its bytes, and the two would not match.
+- **Hash the content and not the bytes,** in the canonical JSON form the studio plan sets for records, so that a change of spacing would not count. Accelerapp's hash of the same file is of its bytes, and the two would not match.
 - **Give a manifest a version field, kept by hand.** It would be right only while every edit remembered it.
 - **Rewrite the steps for the alternate.** ADR-0029 rejected it: a rewritten step would read as reviewed when it has not been.
 - **Give a null field without naming it.** A reader who sees no tools would take it that none is needed.
