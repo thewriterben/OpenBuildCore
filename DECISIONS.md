@@ -1160,3 +1160,32 @@ Not in this change: pictures and meter readings, which the answer passes on wher
 - **Give a manifest a version field, kept by hand.** It would be right only while every edit remembered it.
 - **Rewrite the steps for the alternate.** ADR-0029 rejected it: a rewritten step would read as reviewed when it has not been.
 - **Give a null field without naming it.** A reader who sees no tools would take it that none is needed.
+
+## ADR-0041 — the gaps, the shopping list and the order files follow a swap, for one project
+
+**Date:** 2026-12-24
+**Status:** accepted. The MCP tools `gaps`, `shopping_list` and `sourcing_export` take a `swap`. `plan_build.swapped_project` is new, and `scripts/sourcing.py` and `scripts/advisor.py` pass the swap on to the order text. Without a swap each of the three tools answers as it did.
+
+**Context.** A build can be previewed with one part swapped for an alternate (ADR-0026, ADR-0027), and its steps given the same way (ADR-0040). The three tools that say what to buy took no swap. So an assistant that previewed `env-monitor-modules` with the SparkFun BME280 and then asked what to buy got the Adafruit one: in the gaps, on the shopping list, and in the order files, where it had a source and went into an upload file. Nothing in those answers said which part they were made for.
+
+**Decision.**
+
+- **`gaps`, `shopping_list` and `sourcing_export` take `swap`, spelled as `plan_build` takes it (ADR-0027):** `REF=ALTERNATE`. The swap is made by the function behind `swap_part.py` (ADR-0025), from the shipped manifest's text, as the preview and the steps make it, and the tool then answers for that swapped project. Nothing is written.
+- **A swap is for one project, and the call has to name exactly one (Benji's choice).** A ref such as `U2` is a line of one manifest. `gaps` names one project already. `shopping_list` and `sourcing_export` can cover several, so with a swap their `project_ids` has to name exactly one. Left empty it means every project, and the call is refused and says how many that is; it is refused the same way when two or more are named. A project named twice is one project.
+- **`gaps` takes it too (Benji's choice),** through the same function as the two lists, so the three answer for the same swapped project.
+- **A swap that is refused refuses the call.** The refusal gives `swap_part.py`'s reasons, one to a line, under a sentence that says what could not be swapped. No answer for the project as shipped is given in its place: it would answer a question nobody asked, and a list is bought from.
+- **The answer says what it was made for.** With a swap each answer carries `swap`: the `project`, the `ref`, the part swapped out as `from`, the alternate as `to`, and `basis`, the preview's sentence on what has not been reviewed (ADR-0026), word for word. The readable order text says the same in one line at its head. The CSV files keep their columns. Without a swap there is no `swap` key.
+- **The alternate has no source, and the answer says so.** A swap drops the line's distributor hints (ADR-0025): they said where the shipped part was seen for sale. So `sourcing_export` lists the alternate with no source and leaves it out of the upload files, naming it under `left_out_of_distributor_files`. Nothing is looked up (ADR-0012).
+- **The checks come in a fixed order:** an unknown project, then the swap's spelling, then the number of projects, then the swap itself. A misspelt swap is reported as misspelt whatever `project_ids` holds.
+
+**Consequences.** The MCP server still has eleven tools. Of the shipped catalogue a swap can be made on `env-monitor-modules` only: its `U2` and its optional `U3` are the only bom lines that list an alternate. The eight version 0 projects have no bom, `webcam-stand` has no bom lines and `scan-bench` lists no alternates, so a swap on any of them is refused, with the reason. A part that is held still meets the line: the advisor counts a line's alternates as meeting its need (ADR-0026), and the swapped line keeps the shipped part as an alternate, so someone who holds the Adafruit BME280 is not told to buy the SparkFun one, as in the swapped preview. The three tools read no refusal list, with a swap or without, as before; the preview and the steps do. `tests/test_swapped_lists.py` holds the tests, some of them through a real client where the MCP SDK is installed, and `tests/test_server_refusals.py` has the new refusals in its table.
+
+Not in this change: a `--swap` on `scripts/advisor.py`'s command line, whose `gaps`, `shopping-list` and `sourcing` commands answer for the projects as shipped; and Oh-Ben-Claw's studio instructions, which name `plan_build` and `build_steps` for a swap and not yet these three tools.
+
+**Alternatives rejected.**
+
+- **Name the project inside the swap,** such as `env-monitor-modules:U2=...`, so that a list over several projects could take one. It would be a second spelling of a swap beside the one the preview and the steps take.
+- **Apply the swap to every chosen project that has the ref.** `U2` is another part in another manifest, so a swap meant for one project would be made on a second one, or be refused by it.
+- **Leave `gaps` as it was.** It asks the same question of one project, and it would have gone on answering for the shipped part.
+- **Answer for the project as shipped, with a warning,** when the swap cannot be made or the call names several projects. A reader who misses the warning orders the wrong part.
+- **Look up a source for the alternate.** Nothing here looks anything up (ADR-0012). What would give an alternate a source is a hint that says which part it is for, a change ADR-0012 names and does not make.

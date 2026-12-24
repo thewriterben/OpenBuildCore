@@ -248,7 +248,7 @@ def what_can_i_build() -> dict:
 
 
 @server.tool()
-def gaps(project_id: str) -> dict:
+def gaps(project_id: str, swap: str = "") -> dict:
     """What a specific project is missing, with registry-derived suggestions.
 
     Parts to be made appear under `fabricate`, not under `gaps`, because they
@@ -274,19 +274,31 @@ def gaps(project_id: str) -> dict:
     parts that would meet it: they are not owned, never allocated and never
     make a project buildable. With a version 0 inventory none of these keys
     is present.
+
+    `swap` is `plan_build`'s: REF=ALTERNATE, such as
+    U2=electronic/sparkfun-15440-bme280-qwiic. With it the answer is for the
+    project with that line's part swapped for one of the alternates the line
+    lists: the manifest `plan_build` previews with the same `swap`, so what is
+    missing is worked out for the part the preview was made for (ADR-0041).
+    The answer then carries `swap`: the `project`, the `ref`, the part the
+    line shipped with (`from`), the alternate (`to`) and what a swapped answer
+    rests on (`basis`). A swap that is refused is refused here too, with its
+    reasons, and nothing is answered for the part as shipped in its place.
+    Left out, the answer is for the project as shipped and has no `swap` key.
     """
     registry, held, projects = _load()
     match = next((p for p in projects if p["id"] == project_id), None)
     if match is None:
         known = ", ".join(p["id"] for p in projects)
         raise ToolError(f"unknown project '{project_id}'. Known: {known}")
+    [match], swapped = _swapped([match], project_id, swap)
     return {**advisor.evaluate(match, held["owned"], registry, _machines_or_none(),
                               **advisor.matcher_inputs(held)),
-            "data_source": _data_source("inventory", "machines")}
+            **swapped, "data_source": _data_source("inventory", "machines")}
 
 
 @server.tool()
-def shopping_list(project_ids: str = "", simultaneous: bool = False) -> dict:
+def shopping_list(project_ids: str = "", simultaneous: bool = False, swap: str = "") -> dict:
     """Aggregate gaps into one buyable list.
 
     `simultaneous` decides the quantity and is never guessed at: sequential
@@ -303,9 +315,22 @@ def shopping_list(project_ids: str = "", simultaneous: bool = False) -> dict:
 
     Quantities are what they were: an estimate does not change what is short,
     and an inferred part is not subtracted from it.
+
+    `swap` is `plan_build`'s: REF=ALTERNATE, such as
+    U2=electronic/sparkfun-15440-bme280-qwiic. With it the list is made for
+    the project with that line's part swapped, the manifest `plan_build`
+    previews with the same `swap`, so the list follows the preview (ADR-0041).
+    A ref is one project's own, so with `swap` `project_ids` has to name
+    exactly one project; none, or more than one, is refused. The answer then
+    carries `swap`: the `project`, the `ref`, the part the line shipped with
+    (`from`), the alternate (`to`) and what a swapped answer rests on
+    (`basis`). A swap that is refused is refused here too, with its reasons,
+    and no list is made for the part as shipped in its place. Left out, the
+    list is for the projects as shipped and has no `swap` key.
     """
     registry, held, projects = _load()
     chosen = _chosen(projects, project_ids)
+    chosen, swapped = _swapped(chosen, project_ids, swap)
     machines = _machines_or_none()
     results = [advisor.evaluate(p, held["owned"], registry, machines,
                                   **advisor.matcher_inputs(held)) for p in chosen]
@@ -313,6 +338,7 @@ def shopping_list(project_ids: str = "", simultaneous: bool = False) -> dict:
         "basis": "simultaneous" if simultaneous else "sequential",
         "items": advisor.shopping_list(results, simultaneous),
         "filament": advisor.filament_shopping(results),
+        **swapped,
         "data_source": _data_source("inventory", "machines"),
     }
 
@@ -329,9 +355,35 @@ def _chosen(projects: list, project_ids: str) -> list:
     return chosen
 
 
+def _swapped(chosen: list, named: str, swap: str) -> tuple[list, dict]:
+    """`chosen` with `swap` applied, and the `swap` key its answer carries.
+
+    With no swap, `chosen` as it is and no key. A swap replaces the part on
+    one line of one project (ADR-0041), so it is taken only when one project
+    is named: a ref is a project's own, and a swap applied wherever its ref is
+    found could land where nobody meant it. `named` is what the caller wrote
+    to choose the projects. Left empty it names none, and the swap is refused
+    however many projects that chooses. The manifest is swapped as
+    `plan_build` swaps it, and never written.
+    """
+    if not swap:
+        return chosen, {}
+    with _refusing(ValueError):
+        ref, alternate = plan_build_lib.parse_swap(swap)
+        if not named.strip() or len(chosen) != 1:
+            count = (f"it names {len(chosen)}" if named.strip()
+                     else f"left empty, it means all {len(chosen)}")
+            raise ValueError("a swap replaces a part in one project, so with `swap` "
+                             f"`project_ids` has to name exactly one project: {count}")
+        project, block = plan_build_lib.swapped_project(
+            chosen[0]["id"], ref, alternate, _parts_dir())
+    return [project], {"swap": block}
+
+
 @server.tool()
 def sourcing_export(as_of: str, max_age_days: int, project_ids: str = "",
-                    simultaneous: bool = False, include_optional: bool = False) -> dict:
+                    simultaneous: bool = False, include_optional: bool = False,
+                    swap: str = "") -> dict:
     """The shopping list as files a distributor's BOM import takes (level 0).
 
     Returns the files as text, under `files`, for the user to save and upload
@@ -351,15 +403,32 @@ def sourcing_export(as_of: str, max_age_days: int, project_ids: str = "",
     list's basis. A distributor file holds only parts a maker's part number
     is recorded for; `left_out_of_distributor_files` says what it leaves out
     and why. Optional lines stay out of those files unless `include_optional`.
+
+    `swap` is `plan_build`'s: REF=ALTERNATE, such as
+    U2=electronic/sparkfun-15440-bme280-qwiic. With it the files are made for
+    the project with that line's part swapped, the manifest `plan_build`
+    previews with the same `swap`, so the files follow the preview
+    (ADR-0041). A ref is one project's own, so with `swap` `project_ids` has
+    to name exactly one project; none, or more than one, is refused. The
+    answer then carries `swap`: the `project`, the `ref`, the part the line
+    shipped with (`from`), the alternate (`to`) and what a swapped answer
+    rests on (`basis`), and the readable text says the same in a line of its
+    own. The sources on the swapped line were written for the part it shipped
+    with, and a swap drops them (ADR-0025): the alternate is listed with none
+    recorded, and no distributor file holds it. A swap that is refused is
+    refused here too, with its reasons, and no file is made for the part as
+    shipped in its place. Left out, there is no `swap` key.
     """
     registry, held, projects = _load()
     chosen = _chosen(projects, project_ids)
+    chosen, swapped = _swapped(chosen, project_ids, swap)
     machines = _machines_or_none()
     results = [advisor.evaluate(p, held["owned"], registry, machines,
                                   **advisor.matcher_inputs(held)) for p in chosen]
     with _refusing(ValueError):
         export = advisor.sourcing_export(results, chosen, registry, simultaneous, as_of,
-                                         max_age_days, include_optional)
+                                         max_age_days, include_optional,
+                                         swapped.get("swap"))
     return {**export, "data_source": _data_source("inventory", "machines")}
 
 

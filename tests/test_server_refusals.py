@@ -61,7 +61,10 @@ class WithRefusals(WithSpec):
         nowhere = self.folder / "nowhere"
         dated = {"as_of": AS_OF, "max_age_days": MAX_AGE}
         cut_down = {"project_id": "cut-down"}
-        old_sidecar = self.put("old.provenance.json", {"schema": "odc/provenance/0.1"})
+        # gaps and the two lists read the catalogue as shipped, which setUp leaves alone.
+        shipped = {"project_id": "env-monitor-modules"}
+        one_project = "`project_ids` has to name exactly one project: left empty, it means all "
+        old_sidecar =self.put("old.provenance.json", {"schema": "odc/provenance/0.1"})
         no_machines = self.put("machines.json", {"schema_version": 0, "machines": []})
         later_version = self.put("later.json", {"schema_version": 9, "items": []})
         unknown_part = self.put("unknown-part.json", {
@@ -74,6 +77,12 @@ class WithRefusals(WithSpec):
             ("shopping_list", {"project_ids": "nope"}, {}, "unknown project(s): nope"),
             ("sourcing_export", {**dated, "project_ids": "nope"}, {}, "unknown project(s): nope"),
             ("sourcing_export", {**dated, "as_of": "yesterday"}, {}, not_a_date),
+            # A swap: how it is spelt, and the one project it is for (ADR-0041).
+            ("gaps", {**shipped, "swap": "U2"}, {}, "a swap is REF=ALTERNATE"),
+            ("shopping_list", {"swap": "U2"}, {}, "a swap is REF=ALTERNATE"),
+            ("sourcing_export", {**dated, "swap": "U2"}, {}, "a swap is REF=ALTERNATE"),
+            ("shopping_list", {"swap": "U2=boards/any"}, {}, one_project),
+            ("sourcing_export", {**dated, "swap": "U2=boards/any"}, {}, one_project),
             ("plan_build", {**dated, "project_id": "nope"}, {},
              "unknown project 'nope'. Known: cut-down"),
             ("plan_build", {**dated, **cut_down, "as_of": "yesterday"}, {}, not_a_date),

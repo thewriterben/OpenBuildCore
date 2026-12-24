@@ -648,7 +648,7 @@ def filament_shopping(results: list) -> list:
 
 def sourcing_export(results: list, projects: list, registry: dict, simultaneous: bool,
                     as_of: str, max_age_days: int,
-                    include_optional: bool = False) -> dict:
+                    include_optional: bool = False, swap: dict | None = None) -> dict:
     """The shopping list as files a distributor's BOM import takes (ADR-0012).
 
     Sourcing level 0: the same gaps, on the same basis, with the source each
@@ -656,10 +656,14 @@ def sourcing_export(results: list, projects: list, registry: dict, simultaneous:
     It returns the files' text and writes nothing. `as_of` is the date hints
     are aged against and `max_age_days` the age past which one is flagged;
     both are the caller's to state, and the clock is never read.
+
+    `swap` is the block plan_build.swapped_project gives, when `projects` and
+    `results` are of the manifest it swapped (ADR-0041): the export carries
+    it, and its readable text says so.
     """
     return sourcing_lib.export(
         shopping_list(results, simultaneous), filament_shopping(results), results,
-        projects, registry, simultaneous, as_of, max_age_days, include_optional)
+        projects, registry, simultaneous, as_of, max_age_days, include_optional, swap)
 
 
 def render_shopping(items: list, simultaneous: bool, filament: list = ()) -> None:

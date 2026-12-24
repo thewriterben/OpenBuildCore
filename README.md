@@ -235,6 +235,8 @@ After the I2C block, the preview checks each net's voltage (ADR-0037): each pin 
 
 The wiring block also carries `diagram`, the wires drawn as Mermaid flowchart text: one box per wired ref, labelled with the part it names, one line per wire with its net and both pins, dotted where an end is not checked against a pin list (ADR-0030). A swapped preview's diagram is drawn from the swapped wiring, so its box names the alternate.
 
+What to buy follows a swap too, through the MCP server (ADR-0041): its `gaps`, `shopping_list` and `sourcing_export` take the same `swap` and answer for the project with that part swapped, one project at a time, and each answer says what was swapped. The alternate comes with no source, since the swap dropped the line's hints. `scripts/advisor.py` takes no swap on its command line: its `gaps`, `shopping-list` and `sourcing` answer for the projects as shipped.
+
 ### The assembly steps, in order
 
 ```
