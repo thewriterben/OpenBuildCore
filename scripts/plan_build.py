@@ -912,6 +912,37 @@ def preview_swapped(project_id: str, ref: str, alternate: str, parts_dir: Path,
     return result
 
 
+def swapped_project(project_id: str, ref: str, alternate: str,
+                    parts_dir: Path) -> tuple[dict, dict]:
+    """A catalogue project with one bom line's part swapped, and what was swapped.
+
+    For the answers that say what a build still needs (ADR-0041): the swap a
+    preview takes, applied the way preview_swapped applies it, so that a list
+    is made for the part the preview was made for. Returns the swapped
+    manifest, the dict advisor.load_projects gives for a shipped one, and the
+    `swap` block such an answer carries: the project, the ref, the part the
+    line shipped with, the alternate, and what a swapped answer rests on.
+    Nothing is written.
+
+    Raises ValueError, with swap_part's reasons, when the swap is refused: a
+    list for the part as shipped would answer a question nobody asked.
+    """
+    import swap_part  # here, not above: swap_part imports this module
+
+    path = catalogue_manifest(project_id)
+    original = path.read_text(encoding="utf-8")
+    try:
+        text = swap_part.swap_text(path, original, ref, alternate, parts_dir)
+    except swap_part.SwapRefused as refused:
+        refusal = swap_refused(ref, alternate, refused.reasons,
+                               so="what the build needs is not worked out")
+        raise ValueError("\n".join([refusal["reason"], *refusal["errors"]])) from None
+    shipped = next(line["part_id"] for line in json.loads(original)["bom"]
+                   if line["ref"] == ref)
+    return json.loads(text), {"project": project_id, "ref": ref, "from": shipped,
+                              "to": alternate, "basis": SWAP_BASIS}
+
+
 def refusal_lines(result: dict) -> list:
     """The refusal list that was read and, for a declined result, every reason."""
     spec = result["refusal"]["list"]

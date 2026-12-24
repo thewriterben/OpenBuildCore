@@ -380,6 +380,12 @@ def _phrase(hint: dict) -> str:
             f"({age}); region: {region}; lead time: {lead}{flag}")
 
 
+def swap_line(swap: dict) -> str:
+    """What a list made for a swapped project says of itself (ADR-0041)."""
+    return (f"This list is for {swap['project']} with {swap['ref']} swapped: "
+            f"{swap['to']} in place of {swap['from']}. Note that {swap['basis']}.")
+
+
 def render_text(export: dict) -> str:
     """The same list as prose, for a person to read before they buy."""
     basis = "all at once" if export["basis"] == "simultaneous" else "one at a time"
@@ -391,6 +397,8 @@ def render_text(export: dict) -> str:
         "price, a stock level or a promise.",
         "",
     ]
+    if export.get("swap"):
+        out.insert(-1, swap_line(export["swap"]))  # before the blank line
     if not export["lines"]:
         out.append("Nothing to buy: every project chosen is buildable from stock.")
     titles = {"need": "Needed", "optional": "Optional (no build waits for these)",
@@ -440,7 +448,7 @@ def render_text(export: dict) -> str:
 
 def export(items: list, filament: list, results: list, projects: list, registry: dict,
            simultaneous: bool, as_of: str, max_age_days: int,
-           include_optional: bool = False) -> dict:
+           include_optional: bool = False, swap: dict | None = None) -> dict:
     """Build the level 0 export from what the advisor already worked out.
 
     `items` and `filament` are advisor.shopping_list() and
@@ -448,6 +456,10 @@ def export(items: list, filament: list, results: list, projects: list, registry:
     those results came from. `as_of` and `max_age_days` are stated by the
     caller and returned with the answer, so nobody has to infer which
     question was answered.
+
+    `swap` is the block plan_build.swapped_project gives, when `projects`
+    holds the manifest it swapped (ADR-0041). The export then carries it under
+    `swap`, and the readable text says it; left out, there is no such key.
     """
     as_of_date = parse_date(as_of, "as_of")
     if type(max_age_days) is not int or max_age_days < 0:
@@ -516,6 +528,8 @@ def export(items: list, filament: list, results: list, projects: list, registry:
         },
         "files": files,
     }
+    if swap is not None:
+        result["swap"] = swap  # before the text is rendered, which says it
     result["files"].insert(1, {
         "name": "shopping-list.txt",
         "media_type": "text/plain",
