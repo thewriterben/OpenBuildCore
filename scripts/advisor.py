@@ -924,8 +924,9 @@ def main() -> int:
     except ValueError as exc:
         # The command line stops with the message, as the other loaders do.
         # read_inventory and load_projects raise ValueError rather than
-        # SystemExit because obc_mcp calls them too, and the MCP library turns
-        # an Exception into a tool error but lets SystemExit end the server.
+        # SystemExit because obc_mcp calls them too: it passes the message on
+        # as a tool error, and a SystemExit that got out of a tool would end
+        # the server.
         raise SystemExit(str(exc)) from None
     owned = held["owned"]
     inferred = matcher_inputs(held)

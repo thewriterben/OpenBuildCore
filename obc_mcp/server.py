@@ -27,6 +27,8 @@ Requires:  pip install -r obc_mcp/requirements.txt
 """
 from __future__ import annotations
 
+import contextlib
+import json
 import os
 import sys
 from pathlib import Path
@@ -53,6 +55,7 @@ try:
     # The range is stated once, in requirements.txt; tests/test_sdk_pin.py
     # holds its lower bound to the first release that has MCPServer.
     from mcp.server import MCPServer
+    from mcp.server.mcpserver.exceptions import ToolError
 except ImportError as exc:  # pragma: no cover
     from obc_mcp import sdk_pin
 
@@ -63,13 +66,31 @@ except ImportError as exc:  # pragma: no cover
 server = MCPServer("openbuildcore")
 
 
-def _source(kind: str) -> store.Source:
+@contextlib.contextmanager
+def _refusing(*kinds: type[BaseException]):
+    """The code inside refuses with `kinds`; the caller gets a ToolError.
+
+    From SDK 2.1 on, an ordinary exception counts as a crash: its text stays on
+    the server, and the caller reads only which tool failed. A SystemExit, with
+    which some of the scripts stop a command line, gets no answer at all and
+    ends the server. So every call here that refuses on purpose is made inside
+    this, with the exceptions it refuses with, and its reason arrives.
+
+    Any other exception is a fault and stays one. So does a file that is not
+    JSON or not UTF-8, which Python reports as a kind of ValueError.
+    """
     try:
+        yield
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        raise
+    except kinds as reason:
+        raise ToolError(str(reason)) from reason
+
+
+def _source(kind: str) -> store.Source:
+    # A store that is misconfigured reaches the caller as the refusal it is.
+    with _refusing(store.StoreError):
         return store.resolve(kind)
-    except store.StoreError as exc:
-        # The MCP library turns an Exception into a tool error, so a store that
-        # is misconfigured reaches the caller as the refusal it is.
-        raise ValueError(str(exc)) from None
 
 
 def _data_source(*kinds: str) -> dict:
@@ -83,9 +104,10 @@ def _parts_dir() -> Path:
 
 def _load():
     inventory_path = _source("inventory").path
-    registry = advisor.load_registry(_parts_dir())
-    held = advisor.read_inventory(inventory_path, registry)
-    projects = advisor.load_projects(ROOT / "data" / "projects")
+    with _refusing(ValueError, SystemExit):
+        registry = advisor.load_registry(_parts_dir())
+        held = advisor.read_inventory(inventory_path, registry)
+        projects = advisor.load_projects(ROOT / "data" / "projects")
     return registry, held, projects
 
 
@@ -97,7 +119,10 @@ def _machines_or_none():
     nobody has written down what they own.
     """
     path = _source("machines").path
-    return machines_lib.load_machines(path) if path.exists() else None
+    if not path.exists():
+        return None
+    with _refusing(SystemExit):
+        return machines_lib.load_machines(path)
 
 
 @server.tool()
@@ -119,8 +144,9 @@ def inventory() -> dict:
     """
     inventory_path = _source("inventory").path
     parts_dir = Path(os.getenv("OPC_DIR", str(advisor.DEFAULT_PARTS)))
-    registry = advisor.load_registry(parts_dir)
-    held = advisor.read_inventory(inventory_path, registry)
+    with _refusing(ValueError, SystemExit):
+        registry = advisor.load_registry(parts_dir)
+        held = advisor.read_inventory(inventory_path, registry)
     estimated = held["estimated"]
 
     def described(part_id: str, qty: int) -> dict:
@@ -253,7 +279,7 @@ def gaps(project_id: str) -> dict:
     match = next((p for p in projects if p["id"] == project_id), None)
     if match is None:
         known = ", ".join(p["id"] for p in projects)
-        raise ValueError(f"unknown project '{project_id}'. Known: {known}")
+        raise ToolError(f"unknown project '{project_id}'. Known: {known}")
     return {**advisor.evaluate(match, held["owned"], registry, _machines_or_none(),
                               **advisor.matcher_inputs(held)),
             "data_source": _data_source("inventory", "machines")}
@@ -299,7 +325,7 @@ def _chosen(projects: list, project_ids: str) -> list:
     chosen = [p for p in projects if p["id"] in wanted]
     unknown = wanted - {p["id"] for p in chosen}
     if unknown:
-        raise ValueError(f"unknown project(s): {', '.join(sorted(unknown))}")
+        raise ToolError(f"unknown project(s): {', '.join(sorted(unknown))}")
     return chosen
 
 
@@ -331,9 +357,10 @@ def sourcing_export(as_of: str, max_age_days: int, project_ids: str = "",
     machines = _machines_or_none()
     results = [advisor.evaluate(p, held["owned"], registry, machines,
                                   **advisor.matcher_inputs(held)) for p in chosen]
-    return {**advisor.sourcing_export(results, chosen, registry, simultaneous, as_of,
-                                      max_age_days, include_optional),
-            "data_source": _data_source("inventory", "machines")}
+    with _refusing(ValueError):
+        export = advisor.sourcing_export(results, chosen, registry, simultaneous, as_of,
+                                         max_age_days, include_optional)
+    return {**export, "data_source": _data_source("inventory", "machines")}
 
 
 def _refusal_spec() -> Path:
@@ -429,18 +456,20 @@ def plan_build(project_id: str, as_of: str, max_age_days: int, swap: str = "") -
     `data_source`, since it was judged against the inventory and the machines;
     a decline holds nothing computed from either and carries none.
     """
-    manifest_path = plan_build_lib.catalogue_manifest(project_id)
-    swapped = plan_build_lib.parse_swap(swap) if swap else None
+    with _refusing(ValueError):
+        manifest_path = plan_build_lib.catalogue_manifest(project_id)
+        swapped = plan_build_lib.parse_swap(swap) if swap else None
     registry, held, _ = _load()
     dated = {"as_of": as_of, "max_age_days": max_age_days, **advisor.matcher_inputs(held)}
-    if swapped:
-        result = plan_build_lib.preview_swapped(
-            project_id, *swapped, _parts_dir(), held["owned"], registry,
-            _machines_or_none(), _refusal_spec(), **dated)
-    else:
-        result = plan_build_lib.preview_file(
-            manifest_path, held["owned"], registry, _machines_or_none(), _refusal_spec(),
-            from_catalogue=True, **dated)
+    with _refusing(ValueError):
+        if swapped:
+            result = plan_build_lib.preview_swapped(
+                project_id, *swapped, _parts_dir(), held["owned"], registry,
+                _machines_or_none(), _refusal_spec(), **dated)
+        else:
+            result = plan_build_lib.preview_file(
+                manifest_path, held["owned"], registry, _machines_or_none(), _refusal_spec(),
+                from_catalogue=True, **dated)
     if result["status"] == "preview":
         result["data_source"] = _data_source("inventory", "machines")
     return result
@@ -507,10 +536,11 @@ def build_steps(project_id: str, swap: str = "") -> dict:
     reaches no network. It reads neither the inventory nor the machines, so
     the answer carries no `data_source`.
     """
-    manifest_path = plan_build_lib.catalogue_manifest(project_id)
-    swapped = plan_build_lib.parse_swap(swap) if swap else None
-    return build_steps_lib.build_steps(manifest_path, _parts_dir(), _refusal_spec(),
-                                       from_catalogue=True, swap=swapped)
+    with _refusing(ValueError):
+        manifest_path = plan_build_lib.catalogue_manifest(project_id)
+        swapped = plan_build_lib.parse_swap(swap) if swap else None
+        return build_steps_lib.build_steps(manifest_path, _parts_dir(), _refusal_spec(),
+                                           from_catalogue=True, swap=swapped)
 
 
 def _machines() -> list:
@@ -562,7 +592,8 @@ def can_print(
     machines file they came from; an empty list with the file not `present`
     means no machine is declared, not that none can print the part.
     """
-    part = machines_lib.parse_size(size_mm)
+    with _refusing(SystemExit):
+        part = machines_lib.parse_size(size_mm)
     return {
         "data_source": _data_source("machines"),
         "machines": [
@@ -599,7 +630,8 @@ def can_print_design(
     Material is not read from the record: OpenDesignCore designs geometry and
     does not know what it will be printed in.
     """
-    source = machines_lib.load_sidecar(Path(sidecar_path))
+    with _refusing(SystemExit):
+        source = machines_lib.load_sidecar(Path(sidecar_path))
     return {
         "source": source,
         "data_source": _data_source("machines"),

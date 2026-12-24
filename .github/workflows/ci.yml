@@ -83,7 +83,7 @@ jobs:
       # dependencies the repo does. Only obc_mcp needs the SDK. Its tools are
       # tested here all the same, called as plain functions against a stand-in
       # for the SDK (load_server in tests/test_store.py); the tests that need the
-      # real SDK skip.
+      # real SDK skip here and run in the job below.
       - name: Tests
         working-directory: OpenBuildCore
         run: python -m unittest discover -s tests -v
@@ -147,3 +147,50 @@ jobs:
           fi
           grep -q "An estimate is not taken" "$RUNNER_TEMP/estimate.out"
           test ! -e "$RUNNER_TEMP/estimate.json"
+
+  # The tests that call the tools as an assistant does, through the SDK. The job
+  # above installs nothing, so they skip there, and a skipped test reads as
+  # green while proving nothing. Here a skipped test fails the job.
+  #
+  # It installs what obc_mcp/requirements.txt asks for, so the newest 2.x, as
+  # somebody setting the server up today gets. From SDK 2.1 on the text of an
+  # ordinary exception stays on the server, and nothing here showed it.
+  with-the-sdk:
+    runs-on: ubuntu-latest
+
+    steps:
+      # The same three checkouts as above, for the same reasons.
+      - uses: actions/checkout@v7
+        with:
+          path: OpenBuildCore
+
+      - uses: actions/checkout@v7
+        with:
+          repository: thewriterben/OpenPartsCore
+          path: OpenPartsCore
+
+      - uses: actions/checkout@v7
+        with:
+          repository: thewriterben/ProjectBINGO
+          path: ProjectBINGO
+          sparse-checkout: v3/specs
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install the MCP SDK
+        working-directory: OpenBuildCore
+        run: python -m pip install -r obc_mcp/requirements.txt
+
+      - name: Every test runs, and none is skipped
+        working-directory: OpenBuildCore
+        run: |
+          set -euo pipefail
+          python -m unittest discover -s tests -v 2>&1 | tee "$RUNNER_TEMP/tests.txt"
+          # unittest ends with "OK", or with "OK (skipped=N)".
+          tail -n 1 "$RUNNER_TEMP/tests.txt" | grep -qx OK || {
+            echo "A test was skipped, so what it checks was not checked:"
+            grep -F " skipped " "$RUNNER_TEMP/tests.txt"
+            exit 1
+          }

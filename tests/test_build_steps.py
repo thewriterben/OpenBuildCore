@@ -532,7 +532,7 @@ class McpToolTests(WithCatalogue):
 
     def test_what_is_not_a_request_raises(self):
         for args in (("no-such-project",), (f"../projects/{PROJECT}",), (PROJECT, "U2")):
-            with self.subTest(args), self.assertRaises(ValueError):
+            with self.subTest(args), self.assertRaises(self.server.ToolError):
                 self.call(*args)
 
     def test_nothing_is_written_and_no_connection_made(self):

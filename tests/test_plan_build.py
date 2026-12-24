@@ -1022,7 +1022,7 @@ class McpToolTests(WithSpec):
             "nothing": "",
         }.items():
             with self.subTest(name):
-                with self.assertRaises(ValueError) as caught:
+                with self.assertRaises(self.server.ToolError) as caught:
                     self.call(project_id)
                 message = str(caught.exception)
                 self.assertIn(repr(project_id), message)
@@ -1055,7 +1055,7 @@ class McpToolTests(WithSpec):
         for name, swap in {"no equals sign": "U2", "no ref": "=electronic/x",
                            "no alternate": "U2=", "two equals signs": "U2=a=b",
                            "a space": " ", "not ascii": "U2\u0131"}.items():
-            with self.subTest(name), self.assertRaises(ValueError) as caught:
+            with self.subTest(name), self.assertRaises(self.server.ToolError) as caught:
                 self.call("cut-down", swap=swap)
             self.assertIn("REF=ALTERNATE", str(caught.exception))
             self.assertTrue(str(caught.exception).isascii(), caught.exception)
@@ -1064,7 +1064,7 @@ class McpToolTests(WithSpec):
         refuse = AssertionError("read after a swap that cannot be read")
         with mock.patch.object(self.server.advisor, "load_registry", side_effect=refuse), \
                 mock.patch.object(self.server.advisor, "read_inventory", side_effect=refuse), \
-                self.assertRaises(ValueError) as caught:
+                self.assertRaises(self.server.ToolError) as caught:
             self.call("cut-down", swap="U2")
         self.assertIn("REF=ALTERNATE", str(caught.exception))
 
@@ -1080,14 +1080,14 @@ class McpToolTests(WithSpec):
         self.assertEqual(result["swap"]["ref"], "U1")
 
     def test_an_unknown_project_id_with_a_swap_is_refused_by_name(self):
-        with self.assertRaises(ValueError) as caught:
+        with self.assertRaises(self.server.ToolError) as caught:
             self.call("no-such-project", swap="U2=electronic/x")
         self.assertIn("'no-such-project'", str(caught.exception))
 
     def test_a_date_that_is_not_one_is_an_error_not_a_preview(self):
         for name, kwargs in {"a word": {"as_of": "yesterday"},
                              "an age below nothing": {"max_age_days": -1}}.items():
-            with self.subTest(name), self.assertRaises(ValueError):
+            with self.subTest(name), self.assertRaises(self.server.ToolError):
                 self.call("cut-down", **kwargs)
 
     def test_nothing_is_written_and_no_connection_made(self):
