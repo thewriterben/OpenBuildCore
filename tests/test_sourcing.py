@@ -509,7 +509,7 @@ class CommandLineTests(unittest.TestCase):
 
 
 @unittest.skipUnless(importlib.util.find_spec("mcp"),
-                     "needs the MCP SDK; the CI job stays dependency-free")
+                     "needs the MCP SDK, which CI's with-the-sdk job installs")
 class McpSourcingTests(unittest.TestCase):
 
     def test_the_tool_returns_the_files_and_refuses_an_unknown_project(self):
@@ -519,7 +519,7 @@ class McpSourcingTests(unittest.TestCase):
         with mock.patch.object(server, "_load", return_value=(registry(), HELD_NOTHING, [thing])), \
                 mock.patch.object(server, "_machines_or_none", return_value=None):
             export = server.sourcing_export(as_of="2026-12-15", max_age_days=90)
-            with self.assertRaises(ValueError):
+            with self.assertRaises(server.ToolError):
                 server.sourcing_export(as_of="2026-12-15", max_age_days=90,
                                        project_ids="nope")
         self.assertEqual([f["name"] for f in export["files"]],

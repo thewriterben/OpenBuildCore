@@ -672,6 +672,10 @@ class CommandLineTests(_Case):
         self.assertIn("plus 1 machine(s)", out.getvalue())
 
 
+class _FakeToolError(Exception):
+    """Stands in for the MCP SDK's ToolError, which is not a ValueError either."""
+
+
 class _FakeServer:
     """Stands in for the MCP SDK's server, so the tools can be called as functions."""
 
@@ -691,7 +695,12 @@ def load_server():
     before = getattr(obc_mcp, "server", missing)
     fake = types.ModuleType("mcp.server")
     fake.MCPServer = _FakeServer
-    with mock.patch.dict(sys.modules, {"mcp": types.ModuleType("mcp"), "mcp.server": fake}):
+    exceptions = types.ModuleType("mcp.server.mcpserver.exceptions")
+    exceptions.ToolError = _FakeToolError
+    with mock.patch.dict(sys.modules, {
+            "mcp": types.ModuleType("mcp"), "mcp.server": fake,
+            "mcp.server.mcpserver": types.ModuleType("mcp.server.mcpserver"),
+            "mcp.server.mcpserver.exceptions": exceptions}):
         sys.modules.pop("obc_mcp.server", None)
         module = importlib.import_module("obc_mcp.server")
     if before is missing:
@@ -782,9 +791,9 @@ class ServerTests(_Case):
                 {"schema_version": 1, "owner": None, "note": None,
                  "items": [line("mine", "boards/ghost", "confirmed_by_user", 3,
                                 "counted-by-user")]}), encoding="utf-8")
-            with self.assertRaises(ValueError) as refusal:
+            with self.assertRaises(server.ToolError) as refusal:
                 server.inventory()
-            with self.assertRaises(ValueError):
+            with self.assertRaises(server.ToolError):
                 server.what_can_i_build()
         self.assertEqual(answer["schema_version"], 1)
         self.assertEqual([(i["part_id"], i["qty"], i["qty_estimated"]) for i in answer["items"]],
@@ -848,8 +857,8 @@ class ServerTests(_Case):
                  ({"OBC_STORE": folder, "OBC_MACHINES": self.tmp / "m.json"}, "are both set"))
         for values, fragment in cases:
             with self.subTest(fragment=fragment), environment(**values):
-                # ValueError: the MCP library reports it; SystemExit would end the server.
-                with self.assertRaises(ValueError) as caught:
+                # A ToolError reaches the caller with its text; SystemExit would end the server.
+                with self.assertRaises(server.ToolError) as caught:
                     server.list_machines()
                 self.assertIn(fragment, str(caught.exception))
 

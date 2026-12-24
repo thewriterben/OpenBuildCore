@@ -385,7 +385,7 @@ class RealRegistryTests(unittest.TestCase):
 
 
 @unittest.skipUnless(importlib.util.find_spec("mcp"),
-                     "needs the MCP SDK; the CI job stays dependency-free")
+                     "needs the MCP SDK, which CI's with-the-sdk job installs")
 class McpListProjectsTests(unittest.TestCase):
 
     def test_each_project_says_its_version_and_an_unstated_difficulty_is_null(self):
