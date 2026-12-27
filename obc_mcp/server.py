@@ -587,9 +587,11 @@ def build_steps(project_id: str, swap: str = "") -> dict:
     `manifest_sha256` the `manifest_sha256` of `build_record_open`, and a
     step's `record_step` is the `step` of `build_record_append`. A manifest
     has no version, so `record_project` ends in the first characters of the
-    hash, and changes when the file does. A build record has no field for a
-    swap: when a build is picked up again, ask which part the person has, and
-    give the same `swap`.
+    hash, and changes when the file does. The hash is the same with a `swap`
+    and without, and a build record keeps the `swap` it was opened with: when
+    a build is picked up again, give the `swap` that `build_record_status`
+    has for it. A record from before records kept one has none: ask which
+    part the person has.
 
     `swap` is what `plan_build` takes, and is to be the one its preview was
     given. The parts are then the swapped build's, and the words of the steps

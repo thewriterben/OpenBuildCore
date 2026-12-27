@@ -264,7 +264,7 @@ A project the preview declines gets no steps, for the same reasons and with the 
 
 The `manifest` and `build record` lines are for the record Oh-Ben-Claw keeps of a build. It is opened with the manifest's SHA-256 and with a project name that ends in a version. A manifest has no version, so the name ends in the first 12 characters of the hash and changes when the file does. `step-1`, `step-2` and so on are the steps' names in that record.
 
-`--swap U2=electronic/sparkfun-15440-bme280-qwiic` gives the steps with the alternate, as it previews the build with it. Each step whose parts name U2 then says which part its text was written for; the text is not changed. The hash is still the shipped file's, so a build record does not show the swap.
+`--swap U2=electronic/sparkfun-15440-bme280-qwiic` gives the steps with the alternate, as it previews the build with it. Each step whose parts name U2 then says which part its text was written for; the text is not changed. The hash is still the shipped file's, so the hash does not show the swap: Oh-Ben-Claw's build record keeps the swap it was opened with.
 
 ### Your own records, in one folder
 
