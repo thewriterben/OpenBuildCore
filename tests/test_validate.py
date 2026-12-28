@@ -313,7 +313,56 @@ class ShippedDataTests(unittest.TestCase):
         self.assertEqual(failures, [])
         # Only env-monitor-modules has wiring. Its sensor and display list
         # their pins; its board does not (ADR-0023).
-        self.assertEqual(counts, {"checked": 8, "unchecked": 8})
+        self.assertEqual(counts, {"checked": 8, "unchecked": 8, "unlisted": 0})
+
+    def test_a_board_records_pin_list_is_loaded_with_its_complete_flag(self):
+        # A board record lists its pins from OpenPartsCore's schema version 3
+        # on (its ADR-0012). A registry where none does is not checked here.
+        parts = validate.ROOT.parent / "OpenPartsCore"
+        records = [json.loads(path.read_text(encoding="utf-8"))
+                   for path in sorted((parts / "data" / "boards").glob("*.json"))]
+        listed = [record for record in records if (record.get("pinout") or {}).get("pins")]
+        if not listed:
+            self.skipTest("no board record in OpenPartsCore lists its pins")
+        pins = validate.load_pins(parts)
+        functions = validate.load_pin_functions(parts)
+        domains = validate.load_pin_domains(parts)
+        for record in listed:
+            with self.subTest(part=record["id"]):
+                names = pins[record["id"]]
+                self.assertEqual(list(names), [pin["name"] for pin in record["pinout"]["pins"]])
+                self.assertIs(names.complete, record["pinout"]["complete"])
+                # Read for the names only (ADR-0042).
+                self.assertNotIn(record["id"], functions)
+                self.assertNotIn(record["id"], domains)
+
+    def test_the_command_prints_the_unlisted_count(self):
+        # No shipped project has an unlisted end, so the figure is checked with
+        # a pin list put on the catalogue's one wired board for this run: a
+        # list that leaves pins out and names none of the pins the project wires.
+        parts = validate.ROOT.parent / "OpenPartsCore"
+        if not (parts / "data").exists():
+            self.skipTest("OpenPartsCore not checked out alongside this repo")
+        project = json.loads((validate.ROOT / "data" / "projects" / "env-monitor-modules.json")
+                             .read_text(encoding="utf-8"))
+        board = next(line["part_id"] for line in project["bom"] if line["ref"] == "U1")
+        load_pins = validate.load_pins
+
+        def with_a_partial_list(parts_dir):
+            return {**load_pins(parts_dir),
+                    board: validate.PinNames(("NOT_WIRED",), complete=False)}
+
+        out, err = io.StringIO(), io.StringIO()
+        environ = {key: value for key, value in os.environ.items() if key != "OBC_STORE"}
+        with mock.patch.dict(os.environ, environ, clear=True), \
+                mock.patch.object(sys, "argv", ["validate.py", "--parts", str(parts)]), \
+                mock.patch.object(validate, "load_pins", with_a_partial_list), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = validate.main()
+        self.assertEqual(code, 0, out.getvalue())
+        self.assertIn("wire ends: 8 checked against their part's pin list, 0 unchecked "
+                      "(the part's record lists no pins), 8 unlisted (the part's list "
+                      "leaves pins out, and does not name this one)", out.getvalue())
 
     def test_the_command_prints_the_wire_end_counts(self):
         parts = validate.ROOT.parent / "OpenPartsCore"
@@ -328,7 +377,8 @@ class ShippedDataTests(unittest.TestCase):
         self.assertEqual(code, 0, out.getvalue())
         self.assertIn("all valid", out.getvalue())
         self.assertIn("wire ends: 8 checked against their part's pin list, 8 unchecked "
-                      "(the part's record lists no pins)", out.getvalue())
+                      "(the part's record lists no pins), 0 unlisted (the part's list "
+                      "leaves pins out, and does not name this one)", out.getvalue())
 
 
 if __name__ == "__main__":

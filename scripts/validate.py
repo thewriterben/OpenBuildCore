@@ -70,17 +70,75 @@ def load_provides(parts_dir: Path) -> dict:
     return provides
 
 
-def pins_of(entry: dict) -> tuple | None:
+class PinNames(tuple):
+    """The pin names a part record lists, in its order, and whether that is all of them.
+
+    complete is False for a board's list that says it leaves pads out
+    (OpenPartsCore ADR-0012): a name such a list does not have is not known to
+    be wrong, unless it differs from a listed name only in case (ADR-0042). It
+    travels with the names, so no caller can pass the
+    names and forget it. A plain tuple of names is read as complete.
+    """
+
+    def __new__(cls, names, complete: bool = True):
+        self = super().__new__(cls, names)
+        self.complete = complete
+        return self
+
+
+def pins_of(entry: dict) -> PinNames | None:
     """The pin names a part record lists, in its order; None when it lists none.
 
-    Only a module record carries pins (OpenPartsCore ADR-0010); a board, a
-    lead or a module without a pin list gives None, which is not an empty list:
-    it means nobody has cited the part's pins, not that it has none.
+    A module record lists its pins in `module.pins` (OpenPartsCore ADR-0010)
+    and a board record its pads in `pinout.pins` (ADR-0012 there); no record
+    carries both. A module's list is complete. A board's is complete only
+    where its `pinout.complete` is true, and anything else reads as partial,
+    the reading that refuses less. A lead, or a module or board without a
+    list, gives None, which is not an empty list: it means nobody has cited
+    the part's pins, not that it has none.
     """
     pins = (entry.get("module") or {}).get("pins")
-    if not pins:
+    if pins:
+        return PinNames(pin["name"] for pin in pins)
+    pinout = entry.get("pinout") or {}
+    if not pinout.get("pins"):
         return None
-    return tuple(pin["name"] for pin in pins)
+    return PinNames((pin["name"] for pin in pinout["pins"]),
+                    complete=pinout.get("complete") is True)
+
+
+# What a wire end on a bom part is counted as (pin_rule): held to its part's
+# pin list; on a part whose record lists no pins; or on a part whose list
+# leaves pins out and does not name this one.
+WIRE_END_COUNTS = ("checked", "unchecked", "unlisted")
+
+
+def refused_on_partial_list(pin: str, names) -> bool:
+    """Whether a pin name that a partial list does not have is refused all the same.
+
+    names is the part's list, which says it leaves pins out, and pin is a
+    name it does not have. It is refused where it differs from a listed name
+    only in case (Benji's choice, ADR-0042): no two pin names of a record
+    differ only in case (OpenPartsCore ADR-0010 and ADR-0012), so it cannot be
+    a pin the list left out. Any other name is counted as unlisted.
+    """
+    return any(name.casefold() == pin.casefold() for name in names)
+
+
+def wire_end_count(pin: str, names) -> str:
+    """Which of WIRE_END_COUNTS a wire end on a pin is counted in.
+
+    names is the part's pin list (pins_of), or None when its record lists
+    none. "checked" is an end held to the list: one it names, or one the rule
+    refuses, on a complete list always and on a partial one where
+    refused_on_partial_list says so. The validator and the build preview both
+    count with this, so their counts cannot differ.
+    """
+    if names is None:
+        return "unchecked"
+    if pin in names or getattr(names, "complete", True) or refused_on_partial_list(pin, names):
+        return "checked"
+    return "unlisted"
 
 
 def load_pins(parts_dir: Path) -> dict:
@@ -98,8 +156,9 @@ def load_pins(parts_dir: Path) -> dict:
 
 
 def pin_functions_of(entry: dict) -> dict | None:
-    """Each pin a part record lists, with its functions, in the record's order;
-    None when it lists none, as pins_of."""
+    """Each pin a module record lists, with its functions, in the record's order;
+    None when it lists none. A board's pads are not read here: only their
+    names are (pins_of, ADR-0042), so a board gives None."""
     pins = (entry.get("module") or {}).get("pins")
     if not pins:
         return None
@@ -121,10 +180,12 @@ def load_pin_functions(parts_dir: Path) -> dict:
 
 
 def pin_domains_of(entry: dict) -> dict | None:
-    """Each pin a part record lists, with its voltage domain's (min_v, max_v), in
+    """Each pin a module record lists, with its voltage domain's (min_v, max_v), in
     the record's order; None for a pin with no domain, as ground and no_connect
-    pins have none, and None in place of the dict when it lists no pins, as
-    pins_of. The record's schema says a pin's domain is one of module.domains."""
+    pins have none, and None in place of the dict when it lists no pins. The
+    record's schema says a pin's domain is one of module.domains. A board's
+    pads are not read here, so a board gives None (ADR-0042): a board's domain
+    may state one nominal figure, which is not a range."""
     module = entry.get("module") or {}
     pins = module.get("pins")
     if not pins:
@@ -162,8 +223,8 @@ def swap_voltage(row: dict, domains: dict) -> dict:
     hold all of from_v (Benji's choice): what fed the old pin may be outside the
     new pin's range, so the supply is to be checked. It is "same or wider" when
     it holds it, and "not stated" when either range is None. A verdict refuses
-    nothing: the voltage the build feeds a pin is not known here, since the
-    board's record lists no pins (OpenPartsCore ADR-0010). domains is what
+    nothing: the voltage the build feeds a pin is not known here, since a
+    board's pads are not read for voltage (ADR-0042). domains is what
     load_pin_domains gives.
     """
     old = (domains.get(row["part"]) or {}).get(row["pin"])
@@ -284,7 +345,8 @@ def alternate_line(name: str, row: dict) -> str:
                 "wire it by hand")
     if row["outcome"] == "none":
         return f"{at}: no pin shares a function with it; wire it by hand"
-    return f"{at}: not compared; the record of {row['unlisted']} does not list that pin"
+    return (f"{at}: not compared; the record of {row['unlisted']} lists no module pin "
+            "of that name")
 
 
 def check_project(path: Path, ids: set, capabilities: set,
@@ -295,8 +357,9 @@ def check_project(path: Path, ids: set, capabilities: set,
     id whose record lists its pins, with their names, as load_pins gives it.
 
     When counts is a dict, the wire ends of a version 1 manifest are added to it:
-    "checked" for ends on a part with a pin list, "unchecked" for ends on a part
-    without one (ADR-0023). The returned list stays the errors alone.
+    "checked" for ends held to their part's pin list, "unchecked" for ends on a
+    part without one (ADR-0023), and "unlisted" for ends a partial list does
+    not name (ADR-0042). The returned list stays the errors alone.
 
     When text is given, it is checked in place of the file's contents, under
     the file's name: swap_part checks a manifest it has not written (ADR-0025).
@@ -760,7 +823,9 @@ V1_RULES_BEYOND_SCHEMA = (
     "A wire's ends are pins of bom parts and differ; no wire repeats; a pin is on one net.",
     "Where a bom part's record lists its pins, a wire end on that part names one of them, "
     "exactly; an end on a part whose record lists none is counted as unchecked, not "
-    "refused.",
+    "refused. Where the record says its list leaves pins out, an end it does not name "
+    "is counted as unlisted, and refused only where its name differs from a listed one "
+    "in case alone (ADR-0042).",
     "Steps are numbered from 1 in order; their parts are refs and their tools are in "
     "tools; a reading check has a reading and passes in-range, and any other check "
     "passes user-confirms with no reading; a reading's unit fits its quantity and its "
@@ -932,7 +997,7 @@ class _ManifestV1:
         self.capabilities = capabilities
         self.errors = []
         self.pins = {}
-        self.pin_counts = {"checked": 0, "unchecked": 0}
+        self.pin_counts = {key: 0 for key in WIRE_END_COUNTS}
 
     def bad(self, where: str, message: str) -> None:
         self.errors.append(f"{self.path.name}: {where or f'({self.noun})'}: {message}")
@@ -1457,21 +1522,26 @@ class _ManifestV1:
         """A wire end on a part whose record lists its pins names one of them (ADR-0023).
 
         A part whose record lists none is counted unchecked: its pins are
-        unknown, and the check says so rather than guessing (plan row M4).
+        unknown, and the check says so rather than guessing (plan row M4). A
+        name that a partial list does not have is counted unlisted, unless
+        refused_on_partial_list refuses it (ADR-0042). A refused end is
+        counted as checked.
         """
         names = self.pins.get(part) if isinstance(part, str) else None
-        if names is None:
-            self.pin_counts["unchecked"] += 1
-            return
-        self.pin_counts["checked"] += 1
         pin = end.split(".", 1)[1]
-        if pin in names:
+        counted = wire_end_count(pin, names)
+        self.pin_counts[counted] += 1
+        if counted != "checked" or pin in names:
             return
-        message = (f"{_shown(end)}: {_shown(part)} has no pin {_shown(pin)}; its pins are "
+        complete = getattr(names, "complete", True)
+        listed = "its pins are " if complete else "its record names only some of its pins: "
+        message = (f"{_shown(end)}: {_shown(part)} has no pin {_shown(pin)}; {listed}"
                    f"{_listed(names)}")
         same = [name for name in names if name.casefold() == pin.casefold()]
         if same:
-            message += f" (pin names match exactly; {_shown(same[0])} differs only in case)"
+            message += (f" (pin names match exactly; {_shown(same[0])} differs only in case"
+                        + (")" if complete else
+                           ", and no two pins of a part differ only in case)"))
         self.bad(where, message)
 
     def step_rules(self, m: dict, refs: set) -> None:
@@ -3196,7 +3266,7 @@ def main() -> int:
     pins = load_pins(args.parts)
     functions = load_pin_functions(args.parts)
     ids, capabilities = set(provides), set().union(*provides.values())
-    failures, counts = [], {"checked": 0, "unchecked": 0}
+    failures, counts = [], {key: 0 for key in WIRE_END_COUNTS}
     swaps = []
 
     projects = sorted((ROOT / "data" / "projects").glob("*.json"))
@@ -3228,7 +3298,9 @@ def main() -> int:
     )
     print(
         f"wire ends: {counts['checked']} checked against their part's pin list, "
-        f"{counts['unchecked']} unchecked (the part's record lists no pins)"
+        f"{counts['unchecked']} unchecked (the part's record lists no pins), "
+        f"{counts['unlisted']} unlisted (the part's list leaves pins out, and does not "
+        "name this one)"
     )
     tally = {outcome: 0 for outcome in ALTERNATE_OUTCOMES}
     for _, row in swaps:

@@ -386,7 +386,7 @@ class AddressPinTests(unittest.TestCase):
         lines = plan_build.i2c_lines(plan_build.i2c_of(declaring(["none"]), self.same_defaults()))
         self.assertEqual(lines[1:], [
             "    SDA: U2 0x77 (can be 0x76, 0x77), U3 0x77 (can be 0x76, 0x77); "
-            "not read, no pin list: U1",
+            "not read, no module pin list: U1",
             "      clash: U2 and U3 both answer on 0x77 with nothing strapped"])
 
     def test_a_wired_address_pin_turns_a_clash_into_could_clash(self):
@@ -437,7 +437,7 @@ class AddressPinTests(unittest.TestCase):
             wired(declaring(["none"]), "U2.SDO"), registry))
         self.assertEqual(lines[1:], [
             "    SDA: U2 default not stated (can be 0x76, 0x77), U3 0x3D (can be 0x3C, 0x3D); "
-            "no clash; not read, no pin list: U1",
+            "no clash; not read, no module pin list: U1",
             "      address pin wired: U2's SDO is on ADDR"])
 
     def test_the_text_says_the_default_may_not_hold_and_names_pin_and_net(self):
@@ -450,7 +450,7 @@ class AddressPinTests(unittest.TestCase):
         self.assertEqual(plan_build.i2c_lines(plan_build.i2c_of(project, registry)), [
             "  i2c: 1 bus; with nothing strapped, a scan should find each default",
             "    SDA: U2 0x77 may not hold (can be 0x76, 0x77), "
-            "U3 0x77 may not hold (can be 0x76, 0x77); not read, no pin list: U1",
+            "U3 0x77 may not hold (can be 0x76, 0x77); not read, no module pin list: U1",
             "      address pin wired: U2's SDO is on ADDR",
             "      address pins wired: U3's A0 is on ADDR, A1 is on GND and 3V3",
             "      could clash: U2 and U3 can both answer on 0x76, 0x77, by strapping"])
@@ -478,7 +478,7 @@ class I2cTextTests(WithSpec):
         self.assertEqual(plan_build.i2c_lines(result), [
             "  i2c: 2 buses; with nothing strapped, a scan should find each default",
             "    SDA1: U2 0x77 (can be 0x76, 0x77), U3 0x08 (can be 0x08, 0x3D); no clash; "
-            "not read, no pin list: U1",
+            "not read, no module pin list: U1",
             "    SDA2: U4 0x77 (can be 0x77), U5 0x77 (can be 0x76, 0x77), "
             "U6 default not stated (can be 0x76, 0x78), U7 address not stated",
             "      clash: U4 and U5 both answer on 0x77 with nothing strapped",
@@ -525,7 +525,7 @@ class ShippedI2cTests(SiblingsTestCase):
                          [[clock("SDO")], [clock("DC")]])
         self.assertEqual(bus["unread"], ["U1"])
         self.assertIn("    SDA1: U2 0x77 (can be 0x76, 0x77), U3 0x3D (can be 0x3C, 0x3D); "
-                      "no clash; not read, no pin list: U1\n  wiring: ",
+                      "no clash; not read, no module pin list: U1\n  wiring: ",
                       plan_build.render(result))
 
     def test_a_swapped_part_is_read_on_its_new_pin(self):
@@ -558,7 +558,7 @@ class ShippedI2cTests(SiblingsTestCase):
         self.assertEqual([m["address_pins"] for m in bus["modules"]],
                          [[clock("SDO", "GND")], [clock("DC")]])
         self.assertIn("    SDA1: U2 0x77 may not hold (can be 0x76, 0x77), "
-                      "U3 0x3D (can be 0x3C, 0x3D); no clash; not read, no pin list: U1\n"
+                      "U3 0x3D (can be 0x3C, 0x3D); no clash; not read, no module pin list: U1\n"
                       "      address pin wired: U2's SDO is on GND\n",
                       plan_build.render(result))
 

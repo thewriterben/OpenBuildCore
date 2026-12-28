@@ -799,7 +799,7 @@ class WirePinTests(_Case):
         # on U1, the board, are not.
         errors, counts = self.tally(fixture())
         self.assertAccepted(errors)
-        self.assertEqual(counts, {"checked": 8, "unchecked": 8})
+        self.assertEqual(counts, {"checked": 8, "unchecked": 8, "unlisted": 0})
 
     def test_a_pin_the_part_does_not_list_is_refused_with_its_pins(self):
         self.refuses(
@@ -823,17 +823,17 @@ class WirePinTests(_Case):
         errors, counts = self.tally(changed((("wiring", 0, "from"), "U1.NOT_A_PIN"),
                                             (("wiring", 4, "from"), "U1.NOT_A_PIN")))
         self.assertAccepted(errors)
-        self.assertEqual(counts, {"checked": 8, "unchecked": 8})
+        self.assertEqual(counts, {"checked": 8, "unchecked": 8, "unlisted": 0})
 
     def test_with_no_part_listing_pins_every_end_is_unchecked(self):
         errors, counts = self.tally(fixture(), pins={})
         self.assertAccepted(errors)
-        self.assertEqual(counts, {"checked": 0, "unchecked": 16})
+        self.assertEqual(counts, {"checked": 0, "unchecked": 16, "unlisted": 0})
 
     def test_a_refused_end_is_counted_as_checked(self):
         errors, counts = self.tally(changed((("wiring", 0, "to"), "U2.VCC")))
         self.assertRefused(errors, 'has no pin "VCC"')
-        self.assertEqual(counts, {"checked": 8, "unchecked": 8})
+        self.assertEqual(counts, {"checked": 8, "unchecked": 8, "unlisted": 0})
 
     def test_ends_that_name_no_bom_line_are_not_counted(self):
         document = fixture()
@@ -842,7 +842,7 @@ class WirePinTests(_Case):
         errors, counts = self.tally(document)
         self.assertRefused(errors, "names no bom line")
         self.assertRefused(errors, "a printed part, which has no pins")
-        self.assertEqual(counts, {"checked": 9, "unchecked": 9})
+        self.assertEqual(counts, {"checked": 9, "unchecked": 9, "unlisted": 0})
 
     def test_a_version_1_manifest_is_not_checked_without_pins(self):
         path = self.folder / "env-monitor-modules.json"
@@ -856,6 +856,147 @@ class WirePinTests(_Case):
         self.assertEqual(validate.pins_of(record), ("VIN", "GND"))
         self.assertIsNone(validate.pins_of({"id": "boards/x"}))
         self.assertIsNone(validate.pins_of({"id": "electronic/x", "module": None}))
+
+
+BOARD = "boards/placeholder-development-board"
+
+
+def board_record(names, complete=True, **pinout) -> dict:
+    """A board record with a pad list, in the shape OpenPartsCore ADR-0012 gives one.
+    A fixture, not a real board: the names are the ones the test wants."""
+    return {"id": BOARD, "pinout": {
+        "source": "a test fixture", "complete": complete, "domains": [],
+        "pins": [{"name": name, "functions": ["gpio"]} for name in names], **pinout}}
+
+
+class BoardPadTests(_Case):
+    """A wire end on a board whose record lists its pads (ADR-0042).
+
+    The fixture wires U1, the board, by 3V3, GND, SDA and SCL, each twice. A
+    complete list holds every one of those ends; a list that says it leaves
+    pads out holds the ones it names and refuses no other.
+    """
+
+    def tally(self, document, names, complete) -> tuple:
+        path = self.folder / "env-monitor-modules.json"
+        path.write_text(json.dumps(document), encoding="utf-8")
+        pins = {**PINS, BOARD: validate.pins_of(board_record(names, complete))}
+        counts = {}
+        errors = validate.check_project(path, IDS, CAPS, PROVIDES, pins, counts)
+        return errors, counts
+
+    def test_pins_of_reads_a_boards_pads_in_their_order(self):
+        names = validate.pins_of(board_record(["3V3", "GND", "D4"]))
+        self.assertEqual(names, ("3V3", "GND", "D4"))
+        self.assertIs(names.complete, True)
+        self.assertIs(validate.pins_of(board_record(["3V3"], complete=False)).complete, False)
+
+    def test_a_list_is_complete_only_where_the_record_says_true(self):
+        # Anything but true reads as partial, the reading that refuses less.
+        for value in (False, None, "true", 1, "yes"):
+            with self.subTest(value=value):
+                self.assertIs(validate.pins_of(board_record(["3V3"], complete=value)).complete,
+                              False)
+        record = board_record(["3V3"])
+        del record["pinout"]["complete"]
+        self.assertIs(validate.pins_of(record).complete, False)
+
+    def test_a_board_without_pads_lists_none(self):
+        self.assertIsNone(validate.pins_of({"id": BOARD}))
+        self.assertIsNone(validate.pins_of({"id": BOARD, "pinout": None}))
+        self.assertIsNone(validate.pins_of(board_record([])))
+
+    def test_a_modules_list_is_complete(self):
+        record = {"id": "electronic/x", "module": {"pins": [{"name": "VIN"}]}}
+        self.assertIs(validate.pins_of(record).complete, True)
+
+    def test_a_boards_pads_are_read_for_their_names_only(self):
+        # Functions and voltage stay with module records (ADR-0042), so a
+        # board is in no alternate pin map, on no I2C bus and in no net's range.
+        record = board_record(["5V"], domains=[{"name": "usb_5v", "nominal_v": 5}])
+        record["pinout"]["pins"][0]["domain"] = "usb_5v"
+        self.assertEqual(validate.pins_of(record), ("5V",))
+        self.assertIsNone(validate.pin_functions_of(record))
+        self.assertIsNone(validate.pin_domains_of(record))
+
+    def test_a_plain_tuple_of_names_is_read_as_complete(self):
+        self.assertEqual(validate.wire_end_count("D9", ("3V3", "GND")), "checked")
+        self.assertEqual(validate.wire_end_count("3V3", ("3V3", "GND")), "checked")
+        self.assertEqual(validate.wire_end_count("3V3", None), "unchecked")
+
+    def test_a_complete_list_holds_every_end_on_the_board(self):
+        errors, counts = self.tally(fixture(), ["3V3", "GND", "SDA", "SCL", "D4"], True)
+        self.assertAccepted(errors)
+        self.assertEqual(counts, {"checked": 16, "unchecked": 0, "unlisted": 0})
+
+    def test_a_complete_list_refuses_a_pad_it_does_not_name(self):
+        errors, counts = self.tally(changed((("wiring", 2, "from"), "U1.D9")),
+                                    ["3V3", "GND", "SDA", "SCL"], True)
+        self.assertRefused(errors, "wiring[2].from: ", f'"{BOARD}" has no pin "D9"',
+                           'its pins are "3V3", "GND", "SDA", "SCL"')
+        self.assertEqual(len(errors), 1, errors)
+        self.assertEqual(counts, {"checked": 16, "unchecked": 0, "unlisted": 0})
+
+    def test_a_complete_list_names_a_pad_that_differs_only_in_case(self):
+        errors, counts = self.tally(changed((("wiring", 2, "from"), "U1.sda")),
+                                    ["3V3", "GND", "SDA", "SCL"], True)
+        self.assertRefused(errors, "wiring[2].from: ", f'"{BOARD}" has no pin "sda"',
+                           'pin names match exactly; "SDA" differs only in case')
+        self.assertEqual(len(errors), 1, errors)
+        self.assertEqual(counts, {"checked": 16, "unchecked": 0, "unlisted": 0})
+
+    def test_a_partial_list_refuses_no_pad_it_does_not_name(self):
+        # 3V3 and GND are named and held; SDA and SCL, twice each, are not
+        # named, and a list that leaves pads out cannot say they are wrong.
+        errors, counts = self.tally(fixture(), ["3V3", "GND"], False)
+        self.assertAccepted(errors)
+        self.assertEqual(counts, {"checked": 12, "unchecked": 0, "unlisted": 4})
+
+    def test_a_partial_list_does_not_refuse_a_name_like_none_of_its_pads(self):
+        errors, counts = self.tally(changed((("wiring", 2, "from"), "U1.NOT_A_PAD")),
+                                    ["3V3", "GND"], False)
+        self.assertAccepted(errors)
+        self.assertEqual(counts, {"checked": 12, "unchecked": 0, "unlisted": 4})
+
+    def test_a_partial_list_refuses_a_name_that_differs_only_in_case(self):
+        # No two pins of a record differ only in case (OpenPartsCore ADR-0010),
+        # so "gnd" is not a pad the list left out: it is "GND" in another case
+        # (Benji's choice, ADR-0042). The refused end is counted as checked.
+        errors, counts = self.tally(changed((("wiring", 2, "from"), "U1.gnd")),
+                                    ["3V3", "GND"], False)
+        self.assertRefused(errors, "wiring[2].from: ", f'"{BOARD}" has no pin "gnd"',
+                           'its record names only some of its pins: "3V3", "GND"',
+                           'pin names match exactly; "GND" differs only in case, and no '
+                           'two pins of a part differ only in case')
+        self.assertEqual(len(errors), 1, errors)
+        self.assertEqual(counts, {"checked": 13, "unchecked": 0, "unlisted": 3})
+
+    def test_on_a_partial_list_only_a_case_difference_is_refused(self):
+        names = validate.pins_of(board_record(["3V3", "GND", "D4"], False))
+        for pin, counted, refused in (("GND", "checked", False), ("gnd", "checked", True),
+                                      ("d4", "checked", True), ("3v3", "checked", True),
+                                      ("D5", "unlisted", False), ("GND1", "unlisted", False),
+                                      ("GN", "unlisted", False), ("D-4", "unlisted", False),
+                                      ("XGND", "unlisted", False), ("_GND", "unlisted", False),
+                                      ("GND_", "unlisted", False), ("D4+", "unlisted", False)):
+            with self.subTest(pin=pin):
+                self.assertEqual(validate.wire_end_count(pin, names), counted)
+                self.assertEqual(pin not in names
+                                 and validate.refused_on_partial_list(pin, names), refused)
+
+    def test_a_complete_list_closes_its_case_note_without_the_partial_lists_reason(self):
+        errors, _ = self.tally(changed((("wiring", 2, "from"), "U1.gnd")),
+                               ["3V3", "GND", "SDA", "SCL"], True)
+        self.assertRefused(errors, '"GND" differs only in case)')
+        self.assertFalse(any("no two pins" in error for error in errors), errors)
+
+    def test_every_end_is_in_one_count(self):
+        for names, complete in ((["3V3", "GND"], False), (["3V3", "GND", "SDA", "SCL"], True),
+                                (["SDA"], False), (["3v3", "gnd"], False)):
+            with self.subTest(names=names, complete=complete):
+                _, counts = self.tally(fixture(), names, complete)
+                self.assertEqual(set(counts), set(validate.WIRE_END_COUNTS))
+                self.assertEqual(sum(counts.values()), 16)
 
 
 class BomCountTests(_Case):

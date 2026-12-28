@@ -67,6 +67,11 @@ class AlternatePinMapTests(unittest.TestCase):
             manifest([("GND", "GND")], alternates=("electronic/other",)), FUNCTIONS)
         self.assertEqual(outcomes(rows), [("GND", "not compared", None)])
         self.assertEqual(rows[0]["unlisted"], "electronic/other")
+        # The words hold for a board too, whose record may list its pins and
+        # is still not read for their functions (ADR-0042).
+        self.assertTrue(validate.alternate_line("p.json", rows[0]).endswith(
+            ": not compared; the record of electronic/other lists no module pin "
+            "of that name"), validate.alternate_line("p.json", rows[0]))
         rows = validate.alternate_pin_map(
             manifest([("GND", "GND")], part="electronic/other"), FUNCTIONS)
         self.assertEqual(rows[0]["unlisted"], "electronic/other")
@@ -188,7 +193,13 @@ class ShippedAlternateTests(unittest.TestCase):
 
     def test_env_monitor_modules_maps_all_eight_pins(self):
         functions = validate.load_pin_functions(self.parts)
-        self.assertEqual(set(functions), set(validate.load_pins(self.parts)))
+        # A board's pads are read for their names only (ADR-0042), so the
+        # function loader lists every module record load_pins does and no board.
+        listed = set(validate.load_pins(self.parts))
+        self.assertLessEqual(set(functions), listed)
+        self.assertEqual({part for part in listed - set(functions)
+                          if not part.startswith("boards/")}, set())
+        self.assertFalse([part for part in functions if part.startswith("boards/")])
         path = validate.ROOT / "data" / "projects" / "env-monitor-modules.json"
         rows = validate.alternate_pin_map(json.loads(path.read_text(encoding="utf-8")),
                                           functions)

@@ -164,11 +164,11 @@ class VoltageTextTests(WithSpec):
                                                             powered("VCC", 1.8, 3.6))))
         self.assertIn(
             "\n  voltage: 3V3: no voltage is in every pin's range: U2.VIN 4.5 to 5.5 V, "
-            "U3.VCC 1.8 to 3.6 V; not read, no pin list: U1\n"
+            "U3.VCC 1.8 to 3.6 V; not read, no module pin list: U1\n"
             "  voltage: SDA: no voltage is in every pin's range: U2.SDA 4.5 to 5.5 V, "
-            "U3.SDA 1.8 to 3.6 V; not read, no pin list: U1\n"
+            "U3.SDA 1.8 to 3.6 V; not read, no module pin list: U1\n"
             "  voltage: SCL: no voltage is in every pin's range: U2.SCL 4.5 to 5.5 V, "
-            "U3.SCL 1.8 to 3.6 V; not read, no pin list: U1\n"
+            "U3.SCL 1.8 to 3.6 V; not read, no module pin list: U1\n"
             "  wiring: 8 wires", text)
         self.assertLess(text.index("\n  i2c: "), text.index("\n  voltage: "))
 
