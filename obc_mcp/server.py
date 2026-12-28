@@ -456,12 +456,14 @@ def plan_build(project_id: str, as_of: str, max_age_days: int, swap: str = "") -
     `skills` the manifest names, what is printed (`print`), every step that
     carries a hazard (`hazards`), and the `wiring`: each wire's net and both
     ends, each end with its part and whether `checked`, that is whether the
-    part's record lists pins, with the `counts` of checked and unchecked ends
-    (ADR-0028), and the `diagram`, the wires as Mermaid flowchart text, a
+    pin was held to the part's pin list, and `counted`: "checked",
+    "unchecked" where the part's record lists no pins, or "unlisted" where
+    its list leaves pins out and does not name this one (ADR-0042), with the
+    `counts` of all three (ADR-0028), and the `diagram`, the wires as Mermaid flowchart text, a
     wire dotted unless both its ends are checked (ADR-0030); and `i2c`, with
     `status` "recorded" and its `buses`: each I2C bus the wiring makes, each
     module on it with the `addresses` its record says it can answer on and
-    its `default`, `unread`, the refs on the bus whose part lists no pins,
+    its `default`, `unread`, the refs on the bus whose part has no module pin list,
     and `flags`, a pair whose defaults are the same as `clash` and a pair
     whose defaults differ, or where one is not stated, but whose addresses
     overlap as `could clash`; a flag refuses nothing (ADR-0034); and each

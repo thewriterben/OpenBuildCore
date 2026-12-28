@@ -312,10 +312,13 @@ def printing_of(project: dict, result: dict) -> dict:
 def wiring_of(project: dict, registry: dict) -> dict:
     """The manifest's wires, each end with the part its ref names, and the counts.
 
-    An end is "checked" when that part's record lists its pins, so the
-    validator has held the end to one of them; otherwise it is unchecked: the
-    pin is the manifest's word, which nobody has compared with a record
-    (ADR-0023). The counts are the ones the validator keeps for the same ends.
+    An end is `checked` when the validator has held it to that part's pin
+    list. It is not where the part's record lists no pins (ADR-0023), or where
+    the record's list leaves pins out and does not name this one (ADR-0042):
+    the pin is then the manifest's word, which nobody has compared with a
+    record. `counted` says which of the three it is, in the validator's words
+    (validate.WIRE_END_COUNTS), and the counts are the ones the validator
+    keeps for the same ends.
     """
     if advisor.manifest_version(project) == 0:
         return _not_recorded("a version 0 manifest has no wiring field")
@@ -323,14 +326,16 @@ def wiring_of(project: dict, registry: dict) -> dict:
     if wiring is None:
         return {"status": "none_named", "reason": "the manifest's wiring is null"}
     parts = {line["ref"]: line["part_id"] for line in project.get("bom") or []}
-    counts = {"checked": 0, "unchecked": 0}
+    counts = {key: 0 for key in validate.WIRE_END_COUNTS}
 
     def end_of(end: str) -> dict:
         ref, pin = end.split(".", 1)
         part = parts[ref]
-        checked = part in registry and validate.pins_of(registry[part]) is not None
-        counts["checked" if checked else "unchecked"] += 1
-        return {"end": end, "ref": ref, "pin": pin, "part_id": part, "checked": checked}
+        names = validate.pins_of(registry[part]) if part in registry else None
+        counted = validate.wire_end_count(pin, names)
+        counts[counted] += 1
+        return {"end": end, "ref": ref, "pin": pin, "part_id": part,
+                "checked": counted == "checked", "counted": counted}
 
     wires = [{"net": wire["net"], "from": end_of(wire["from"]), "to": end_of(wire["to"])}
              for wire in wiring]
@@ -353,9 +358,10 @@ def voltage_of(project: dict, registry: dict) -> dict:
     in every pin's range. Only then (Benji's choice): a shared range of one
     voltage is still one the build can meet. `not_stated` names each end whose
     record gives its pin no domain, as ground and no_connect pins have none,
-    and `unread` each ref whose part has no record or lists no pins, as the
-    board's does (OpenPartsCore ADR-0010). Neither is judged (Benji's choice),
-    so what the board feeds a net is not checked. A flag refuses nothing.
+    and `unread` each ref whose part has no record or no module pin list, as
+    the board has none: a board's pads are read for their names only
+    (ADR-0042). Neither is judged (Benji's choice), so what the board feeds a
+    net is not checked. A flag refuses nothing.
     """
     if advisor.manifest_version(project) == 0:
         return _not_recorded("a version 0 manifest has no wiring field")
@@ -400,7 +406,8 @@ def voltage_lines(voltage: dict) -> list:
         return []
     return [f"  voltage: {net['net']}: no voltage is in every pin's range: "
             + ", ".join(f"{p['end']} {validate.volts(p['range'])}" for p in net["pins"])
-            + (f"; not read, no pin list: {', '.join(net['unread'])}" if net["unread"] else "")
+            + (f"; not read, no module pin list: {', '.join(net['unread'])}"
+               if net["unread"] else "")
             for net in voltage["nets"] if net["flag"]]
 
 
@@ -410,8 +417,8 @@ def i2c_of(project: dict, registry: dict) -> dict:
 
     A bus is a net that a wired pin whose record gives it the function i2c_sda
     is on; the modules on it are the refs with such a pin there, in the order
-    the wires first name them. A board's record lists no pins (OpenPartsCore
-    ADR-0010), so a board is never one of them. Each module carries its
+    the wires first name them. A board's pads are read for their names only,
+    not their functions (ADR-0042), so a board is never one of them. Each module carries its
     record's `module.i2c`: `addresses`, every address it can answer on, and
     `default`, the one with nothing strapped; both are None when the record
     states none. Which address a module is strapped to is in no record, so
@@ -425,8 +432,8 @@ def i2c_of(project: dict, registry: dict) -> dict:
     ADR-0038): the text view says so where the default is stated, and names
     the pin and its nets without judging their names (Benji's choice), so a
     pin wired to ground counts as any other. `unread` names each other ref wired to the bus's net whose part
-    has no record or lists no pins, as the board's does: whether it answers on
-    the bus is not known.
+    has no record or no module pin list, as the board has none: whether it
+    answers on the bus is not known.
 
     Each pair of modules on a bus is flagged "clash" when their defaults are the
     same and neither has an address pin on a wire, so they collide with nothing
@@ -577,7 +584,7 @@ def i2c_lines(i2c: dict) -> list:
     for bus in i2c["buses"]:
         out.append(f"    {bus['net']}: " + ", ".join(module(m) for m in bus["modules"])
                    + ("" if bus["flags"] else "; no clash")
-                   + (f"; not read, no pin list: {', '.join(bus['unread'])}"
+                   + (f"; not read, no module pin list: {', '.join(bus['unread'])}"
                       if bus["unread"] else ""))
         out.extend(address_pin_line(m) for m in bus["modules"] if strapped(m))
         for flag in bus["flags"]:
@@ -1038,12 +1045,20 @@ def render(result: dict) -> str:
     else:
         counts = wiring["counts"]
         out.append(f"  wiring: {len(wiring['wires'])} wires; {counts['checked']} ends checked "
-                   f"against a pin list, {counts['unchecked']} unchecked")
-        unlisted = sorted({(end["ref"], end["part_id"]) for wire in wiring["wires"]
-                           for end in (wire["from"], wire["to"]) if not end["checked"]})
-        if unlisted:
+                   f"against a pin list, {counts['unchecked']} unchecked"
+                   + (f", {counts['unlisted']} not named by a list that leaves pins out"
+                      if counts["unlisted"] else ""))
+        ends = [end for wire in wiring["wires"] for end in (wire["from"], wire["to"])]
+        no_list = sorted({(end["ref"], end["part_id"]) for end in ends
+                          if end["counted"] == "unchecked"})
+        if no_list:
             out.append("    no pin list for: " + ", ".join(f"{ref} ({part})"
-                                                        for ref, part in unlisted))
+                                                        for ref, part in no_list))
+        unlisted = sorted({(end["ref"], end["part_id"], end["pin"]) for end in ends
+                           if end["counted"] == "unlisted"})
+        if unlisted:
+            out.append("    not named by a list that leaves pins out: "
+                       + ", ".join(f"{ref}.{pin} ({part})" for ref, part, pin in unlisted))
         for wire in wiring["wires"]:
             out.append(f"    {wire['net']}: {wire['from']['end']} -> {wire['to']['end']}")
         out.append("    diagram (Mermaid):")

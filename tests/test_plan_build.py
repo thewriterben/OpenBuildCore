@@ -507,6 +507,7 @@ class PreviewContentTests(WithSpec):
 
 
 SENSOR = "electronic/placeholder-climate-sensor-breakout"
+BOARD = "boards/placeholder-development-board"
 
 
 class WiringTests(WithSpec):
@@ -526,7 +527,7 @@ class WiringTests(WithSpec):
         first = wiring["wires"][0]
         self.assertEqual(first["from"], {"end": "U1.3V3", "ref": "U1", "pin": "3V3",
                                          "part_id": "boards/placeholder-development-board",
-                                         "checked": False})
+                                         "checked": False, "counted": "unchecked"})
         self.assertEqual(first["to"]["part_id"], SENSOR)
 
     def test_an_end_is_checked_only_when_its_parts_record_lists_pins(self):
@@ -534,12 +535,12 @@ class WiringTests(WithSpec):
                                     self.with_pins(SENSOR, ["VIN", "GND", "SDA", "SCL"]),
                                     None, self.spec, as_of=AS_OF, max_age_days=MAX_AGE)
         wiring = result["wiring"]
-        self.assertEqual(wiring["counts"], {"checked": 4, "unchecked": 12})
+        self.assertEqual(wiring["counts"], {"checked": 4, "unchecked": 12, "unlisted": 0})
         for wire in wiring["wires"]:
             for end in (wire["from"], wire["to"]):
                 self.assertEqual(end["checked"], end["ref"] == "U2", end)
         self.assertEqual(self.preview(declaring(["none"]))["wiring"]["counts"],
-                         {"checked": 0, "unchecked": 16})
+                         {"checked": 0, "unchecked": 16, "unlisted": 0})
 
     def test_the_counts_are_the_validators(self):
         registry = self.with_pins(SENSOR, ["VIN", "GND", "SDA", "SCL"])
@@ -554,6 +555,90 @@ class WiringTests(WithSpec):
         result = plan_build.preview(declaring(["none"]), {}, registry, None, self.spec,
                                     as_of=AS_OF, max_age_days=MAX_AGE)
         self.assertEqual(result["wiring"]["counts"], counts)
+
+    def with_pads(self, names, complete):
+        """The fixture's registry with the sensor's pins listed and a pad list on
+        the board, in the shape OpenPartsCore ADR-0012 gives one."""
+        registry = self.with_pins(SENSOR, ["VIN", "GND", "SDA", "SCL"])
+        registry[BOARD]["pinout"] = {
+            "source": "a test fixture", "complete": complete, "domains": [],
+            "pins": [{"name": name, "functions": ["gpio"]} for name in names]}
+        return registry
+
+    def board_preview(self, names, complete):
+        return plan_build.preview(declaring(["none"]), {}, self.with_pads(names, complete),
+                                  None, self.spec, as_of=AS_OF, max_age_days=MAX_AGE)
+
+    def test_a_boards_complete_pad_list_checks_its_ends(self):
+        wiring = self.board_preview(["3V3", "GND", "SDA", "SCL"], True)["wiring"]
+        self.assertEqual(wiring["counts"], {"checked": 12, "unchecked": 4, "unlisted": 0})
+        self.assertEqual(wiring["wires"][0]["from"],
+                         {"end": "U1.3V3", "ref": "U1", "pin": "3V3", "part_id": BOARD,
+                          "checked": True, "counted": "checked"})
+
+    def test_an_end_a_partial_list_does_not_name_is_unlisted_and_not_checked(self):
+        # The board's list names 3V3 and GND and says it leaves pads out
+        # (ADR-0042): its SDA and SCL ends are the manifest's word alone.
+        result = self.board_preview(["3V3", "GND"], False)
+        wiring = result["wiring"]
+        self.assertEqual(wiring["counts"], {"checked": 8, "unchecked": 4, "unlisted": 4})
+        for wire in wiring["wires"]:
+            for end in (wire["from"], wire["to"]):
+                expected = ("unchecked" if end["ref"] == "U3" else
+                            "unlisted" if end["end"] in ("U1.SDA", "U1.SCL") else "checked")
+                self.assertEqual(end["counted"], expected, end)
+                self.assertEqual(end["checked"], expected == "checked", end)
+        # A wire is solid only when both its ends are checked (ADR-0030).
+        solid = [line for line in wiring["diagram"].split("\n") if " ---|" in line]
+        self.assertEqual(solid, ['  ref_U1 ---|"3V3: 3V3 to VIN"| ref_U2',
+                                 '  ref_U1 ---|"GND: GND to GND"| ref_U2'])
+        text = plan_build.render(result)
+        self.assertIn("wiring: 8 wires; 8 ends checked against a pin list, 4 unchecked, "
+                      "4 not named by a list that leaves pins out", text)
+        self.assertIn("    no pin list for: U3 (electronic/placeholder-display)\n", text)
+        self.assertIn(f"    not named by a list that leaves pins out: U1.SCL ({BOARD}), "
+                      f"U1.SDA ({BOARD})\n", text)
+
+    def test_a_board_with_pads_is_still_not_read_for_voltage(self):
+        # Only the names are read (ADR-0042): the board stays among each net's
+        # unread refs, and its ends carry no range.
+        voltage = self.board_preview(["3V3", "GND", "SDA", "SCL"], True)["voltage"]
+        for net in voltage["nets"]:
+            self.assertEqual(net["unread"], ["U1", "U3"], net)
+            self.assertFalse([pin for pin in net["pins"] if pin["end"].startswith("U1.")], net)
+
+    def test_a_name_a_partial_list_refuses_is_counted_as_the_validator_counts_it(self):
+        # "sda" against a list that names "SDA" and leaves pads out is refused
+        # by the validator (ADR-0042) and counted as checked, as a refused
+        # module pin is; wiring_of counts with the same function.
+        registry = self.with_pads(["3V3", "GND", "SDA"], False)
+        names = validate.pins_of(registry[BOARD])
+        self.assertEqual([validate.wire_end_count(pin, names) for pin in ("SDA", "sda", "SCL")],
+                         ["checked", "checked", "unlisted"])
+        project = declaring(["none"])
+        ends = [(index, side) for index, wire in enumerate(project["wiring"])
+                for side in ("from", "to") if wire[side] == "U1.SDA"]
+        self.assertTrue(ends)
+        index, side = ends[0]
+        project["wiring"][index][side] = "U1.sda"
+        wiring = plan_build.wiring_of(project, registry)
+        self.assertEqual(wiring["wires"][index][side]["counted"], "checked")
+
+    def test_the_counts_are_the_validators_with_a_partial_pad_list(self):
+        registry = self.with_pads(["3V3", "SDA"], False)
+        path = self.write(json.dumps(declaring(["none"])), "env-monitor-modules.json")
+        counts = {}
+        pins = {pid: names for pid, entry in registry.items()
+                if (names := validate.pins_of(entry)) is not None}
+        provides = {pid: frozenset(advisor.capabilities_of(entry))
+                    for pid, entry in registry.items()}
+        self.assertEqual(validate.check_project(path, set(registry),
+                                                set().union(*provides.values()), provides,
+                                                pins, counts), [])
+        result = plan_build.preview(declaring(["none"]), {}, registry, None, self.spec,
+                                    as_of=AS_OF, max_age_days=MAX_AGE)
+        self.assertEqual(result["wiring"]["counts"], counts)
+        self.assertEqual(counts, {"checked": 8, "unchecked": 4, "unlisted": 4})
 
     def test_a_null_wiring_names_none_and_a_version_0_manifest_records_none(self):
         self.assertEqual(self.preview(declaring(["none"], wiring=None))["wiring"],
