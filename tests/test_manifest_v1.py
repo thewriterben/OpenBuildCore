@@ -910,14 +910,17 @@ class BoardPadTests(_Case):
         record = {"id": "electronic/x", "module": {"pins": [{"name": "VIN"}]}}
         self.assertIs(validate.pins_of(record).complete, True)
 
-    def test_a_boards_pads_are_read_for_their_names_only(self):
-        # Functions and voltage stay with module records (ADR-0042), so a
-        # board is in no alternate pin map, on no I2C bus and in no net's range.
+    def test_a_boards_pads_are_not_read_as_a_modules_pins(self):
+        # pin_functions_of and pin_domains_of stay with module records
+        # (ADR-0042), so a board is in no alternate pin map and on no I2C bus.
+        # The net voltage check reads a pad's voltage through pin_voltages_of
+        # (ADR-0043).
         record = board_record(["5V"], domains=[{"name": "usb_5v", "nominal_v": 5}])
         record["pinout"]["pins"][0]["domain"] = "usb_5v"
         self.assertEqual(validate.pins_of(record), ("5V",))
         self.assertIsNone(validate.pin_functions_of(record))
         self.assertIsNone(validate.pin_domains_of(record))
+        self.assertEqual(validate.pin_voltages_of(record), {"5V": (validate.CARRIES, 5)})
 
     def test_a_plain_tuple_of_names_is_read_as_complete(self):
         self.assertEqual(validate.wire_end_count("D9", ("3V3", "GND")), "checked")

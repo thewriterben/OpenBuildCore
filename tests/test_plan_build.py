@@ -599,13 +599,15 @@ class WiringTests(WithSpec):
         self.assertIn(f"    not named by a list that leaves pins out: U1.SCL ({BOARD}), "
                       f"U1.SDA ({BOARD})\n", text)
 
-    def test_a_board_with_pads_is_still_not_read_for_voltage(self):
-        # Only the names are read (ADR-0042): the board stays among each net's
-        # unread refs, and its ends carry no range.
+    def test_a_board_with_pads_is_read_for_voltage_and_states_none_here(self):
+        # The board's list is read (ADR-0043), so the board is no longer among
+        # a net's unread refs. These pads name no domain, so each of the
+        # board's ends is not stated and none carries a range or a figure.
         voltage = self.board_preview(["3V3", "GND", "SDA", "SCL"], True)["voltage"]
         for net in voltage["nets"]:
-            self.assertEqual(net["unread"], ["U1", "U3"], net)
-            self.assertFalse([pin for pin in net["pins"] if pin["end"].startswith("U1.")], net)
+            self.assertEqual(net["unread"], ["U3"], net)
+            self.assertIn(f"U1.{net['net']}", net["not_stated"], net)
+            self.assertEqual((net["pins"], net["pads"], net["flag"]), ([], [], None), net)
 
     def test_a_name_a_partial_list_refuses_is_counted_as_the_validator_counts_it(self):
         # "sda" against a list that names "SDA" and leaves pads out is refused

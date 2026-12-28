@@ -343,25 +343,48 @@ def wiring_of(project: dict, registry: dict) -> dict:
             "diagram": diagram_of(wires)}
 
 
+# What net_voltage flags a net with (net_flag). Each refuses nothing.
+NO_SHARED_VOLTAGE = "no shared voltage"
+PAD_VOLTAGES_DIFFER = "pad voltages differ"
+PAD_VOLTAGE_OUTSIDE = "pad voltage outside range"
+VOLTAGE_FLAGS = (NO_SHARED_VOLTAGE, PAD_VOLTAGES_DIFFER, PAD_VOLTAGE_OUTSIDE)
+
+
 def voltage_of(project: dict, registry: dict) -> dict:
     """Each net the manifest's wiring makes, with the voltage its pins' records
-    allow it, and a flag where they allow none (ADR-0037).
+    state for it, and a flag where they do not agree (ADR-0037, ADR-0043).
 
     A wire joins its two ends, so every pin on a net is at one voltage. The
     nets are in the order the wires first name them, each with `pins`: each
-    end on the net, in the order the wires first name it, whose part's record
-    gives the pin a voltage domain, with that domain's `range`, [min_v,
-    max_v] (validate.pin_domains_of). `shared` is the range all of them hold,
-    the highest min_v to the lowest max_v; None when they hold no voltage in
-    common, or when no pin on the net states one. A net whose pins hold no
-    voltage in common is flagged "no shared voltage": no one voltage on it is
-    in every pin's range. Only then (Benji's choice): a shared range of one
-    voltage is still one the build can meet. `not_stated` names each end whose
-    record gives its pin no domain, as ground and no_connect pins have none,
-    and `unread` each ref whose part has no record or no module pin list, as
-    the board has none: a board's pads are read for their names only
-    (ADR-0042). Neither is judged (Benji's choice), so what the board feeds a
-    net is not checked. A flag refuses nothing.
+    end on the net, in the order the wires first name it, whose module record
+    gives the pin a voltage range, with that `range`, [min_v, max_v], the
+    range the pin works at. `shared` is the range all of them hold, the
+    highest min_v to the lowest max_v; None when they hold no voltage in
+    common, or when no pin on the net states a range.
+
+    `pads` holds each end on a board whose record states what the pad
+    carries (validate.pin_voltages_of): its `nominal_v` where the record
+    names one figure, as for a 5 V pad, or its `range`, the other of the two
+    being None. What a pad carries is not a range a pin works at, and a
+    figure has no tolerance, so a pad is never part of `shared`.
+
+    `flag` is one of VOLTAGE_FLAGS, or None (net_flag). "no shared voltage":
+    no one voltage is in every pin's range. Only then (Benji's choice): a
+    shared range of one voltage is still one the build can meet. "pad voltage
+    outside range": what a pad carries holds no voltage of the shared range,
+    so a figure is outside it (Benji's choice) or a pad's range is wholly
+    outside it. "pad voltages differ": two pads on the net carry no voltage
+    in common, as two figures that are not equal. A figure inside the shared
+    range is not flagged, and neither is a pad's range that the shared range
+    holds in part. Neither silence is a finding that the pad fits: nobody
+    stated how far a pad's voltage is from its figure.
+
+    `not_stated` names each end whose record states no voltage for its pin:
+    a ground or no_connect pin, a board pad whose source states none, or a
+    pad that a board's list does not name. `unread` names each ref whose part
+    has no record or whose record lists no pins. Neither is judged (Benji's
+    choice), and nothing is taken from a pin's or a net's name. A flag refuses
+    nothing.
     """
     if advisor.manifest_version(project) == 0:
         return _not_recorded("a version 0 manifest has no wiring field")
@@ -378,25 +401,96 @@ def voltage_of(project: dict, registry: dict) -> dict:
 
 
 def net_voltage(net: str, ends, parts: dict, registry: dict) -> dict:
-    """One net of voltage_of: its ends' ranges, the range they share, and its flag."""
-    pins, not_stated, unread = [], [], {}
+    """One net of voltage_of: its pins' ranges and the range they share, what
+    its pads carry, and its flag."""
+    pins, pads, not_stated, unread = [], [], [], {}
     for end in ends:
         ref, pin = end.split(".", 1)
         record = registry.get(parts[ref])
-        domains = validate.pin_domains_of(record) if record else None
-        if domains is None:
+        voltages = validate.pin_voltages_of(record) if record else None
+        if voltages is None:
             unread.setdefault(ref, None)
-        elif domains.get(pin) is None:
+            continue
+        if voltages.get(pin) is None:
             not_stated.append(end)
+            continue
+        kind, stated = voltages[pin]
+        if kind == validate.WORKS_AT:
+            pins.append({"end": end, "part_id": parts[ref], "range": list(stated)})
         else:
-            pins.append({"end": end, "part_id": parts[ref], "range": list(domains[pin])})
+            ranged = isinstance(stated, tuple)
+            pads.append({"end": end, "part_id": parts[ref],
+                         "nominal_v": None if ranged else stated,
+                         "range": list(stated) if ranged else None})
     low = max((p["range"][0] for p in pins), default=None)
     high = min((p["range"][1] for p in pins), default=None)
     apart = bool(pins) and low > high
-    return {"net": net, "pins": pins,
-            "shared": [low, high] if pins and not apart else None,
-            "flag": "no shared voltage" if apart else None,
+    shared = [low, high] if pins and not apart else None
+    spans = [pad_span(pad) for pad in pads]
+    differ = bool(spans) and max(lo for lo, _ in spans) > min(hi for _, hi in spans)
+    outside = bool(shared) and any(pad_outside(pad, shared) for pad in pads)
+    return {"net": net, "pins": pins, "pads": pads, "shared": shared,
+            "flag": net_flag(apart, differ, outside),
             "not_stated": not_stated, "unread": list(unread)}
+
+
+def pad_span(pad: dict) -> tuple:
+    """The lowest and the highest voltage a pad's record says it carries, for
+    asking whether two stated voltages have one in common, and for nothing
+    else: a figure gives itself twice, which claims no tolerance and is never
+    given out as a range (OpenPartsCore ADR-0012)."""
+    if pad["range"] is None:
+        return (pad["nominal_v"], pad["nominal_v"])
+    return tuple(pad["range"])
+
+
+def pad_outside(pad: dict, shared: list) -> bool:
+    """Whether what a pad carries holds no voltage of a shared range. The
+    range's ends are in it, as ranges that meet at one voltage share it
+    (ADR-0037). A pad's range that the shared range holds in part is not
+    outside: the record does not say which of its voltages the pad carries."""
+    low, high = pad_span(pad)
+    return high < shared[0] or low > shared[1]
+
+
+def net_flag(apart: bool, differ: bool, outside: bool) -> str | None:
+    """The flag of one net, one of VOLTAGE_FLAGS, or None (ADR-0043).
+
+    apart: the pins' ranges hold no voltage in common. differ: the pads on
+    the net carry no voltage in common. outside: what some pad carries holds
+    no voltage of the range the pins share; never true together with apart,
+    since pins that are apart share no range. A net can meet more than one
+    of the three and carries one flag: this function says which.
+    """
+    if apart:
+        return NO_SHARED_VOLTAGE  # ADR-0037's flag, whatever the pads carry
+    if differ:
+        return PAD_VOLTAGES_DIFFER  # before outside (Benji's choice): its line names every pad
+    if outside:
+        return PAD_VOLTAGE_OUTSIDE
+    return None
+
+
+def flag_words(net: dict) -> str:
+    """What a flagged net's line says after the net's name (voltage_lines)."""
+    pins = ", ".join(f"{p['end']} {validate.volts(p['range'])}" for p in net["pins"])
+
+    def named(pads) -> str:
+        return ", ".join(
+            f"{pad['end']} "
+            + (validate.volts(pad["range"]) if pad["range"] else f"{pad['nominal_v']:g} V")
+            for pad in pads)
+
+    if net["flag"] == NO_SHARED_VOLTAGE:
+        return ("no voltage is in every pin's range: " + pins
+                + (f"; pads: {named(net['pads'])}" if net["pads"] else ""))
+    if net["flag"] == PAD_VOLTAGES_DIFFER:
+        return ("the pads carry no voltage in common: " + named(net["pads"])
+                + (f"; pins: {pins}" if pins else ""))
+    return (f"a pad's voltage is outside the range the pins share, "
+            f"{validate.volts(net['shared'])}: "
+            + named(pad for pad in net["pads"] if pad_outside(pad, net["shared"]))
+            + f"; pins: {pins}")
 
 
 def voltage_lines(voltage: dict) -> list:
@@ -404,9 +498,8 @@ def voltage_lines(voltage: dict) -> list:
     none otherwise (Benji's choice), so a preview with no flag reads as before."""
     if voltage["status"] != "recorded":
         return []
-    return [f"  voltage: {net['net']}: no voltage is in every pin's range: "
-            + ", ".join(f"{p['end']} {validate.volts(p['range'])}" for p in net["pins"])
-            + (f"; not read, no module pin list: {', '.join(net['unread'])}"
+    return [f"  voltage: {net['net']}: {flag_words(net)}"
+            + (f"; not read, no pin list: {', '.join(net['unread'])}"
                if net["unread"] else "")
             for net in voltage["nets"] if net["flag"]]
 

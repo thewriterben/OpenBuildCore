@@ -477,7 +477,17 @@ def plan_build(project_id: str, as_of: str, max_age_days: int, swap: str = "") -
     `voltage`, with its `nets`: each net's `pins` with the `range` their
     records give them, the `shared` range all of them hold, `flag` "no shared
     voltage" where they hold none, and the `not_stated` ends and `unread`
-    refs, refusing nothing (ADR-0037). As for the wiring, a version 0
+    refs, refusing nothing (ADR-0037). A board's pad is read too (ADR-0043):
+    one whose record states what it carries is under `pads`, with its
+    `nominal_v` (one figure) or its `range`, the other null, and never in
+    `pins` or `shared`. `flag` is "pad voltage outside range" where what a
+    pad carries holds no voltage of the shared range, and "pad voltages
+    differ" where the pads on a net carry no voltage in common; a net has
+    one flag, "no shared voltage" first. A figure inside the shared range,
+    or a pad's range that it holds only in part, is not flagged, which is
+    not a finding that the pad fits: a figure has no tolerance. A pad
+    whose record states no voltage is among `not_stated`, whatever its name;
+    do not read a voltage from a pad's name. As for the wiring, a version 0
     manifest's `i2c` and `voltage` are `not_recorded` and a null wiring gives
     `none_named`, each with a `reason` and no `buses` or `nets`. "declined":
     `declined` holds each reason with a `code`, and nothing of the build is
