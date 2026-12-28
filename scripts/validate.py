@@ -185,7 +185,8 @@ def pin_domains_of(entry: dict) -> dict | None:
     pins have none, and None in place of the dict when it lists no pins. The
     record's schema says a pin's domain is one of module.domains. A board's
     pads are not read here, so a board gives None (ADR-0042): a board's domain
-    may state one nominal figure, which is not a range."""
+    may state one nominal figure, which is not a range. pin_voltages_of reads
+    both kinds of record, for the net voltage check (ADR-0043)."""
     module = entry.get("module") or {}
     pins = module.get("pins")
     if not pins:
@@ -210,6 +211,57 @@ def load_pin_domains(parts_dir: Path) -> dict:
     return domains
 
 
+def stated_voltage(domain: dict) -> float | tuple | None:
+    """What one domain of a board's `pinout` states: nominal_v, one number,
+    where it names one figure, or (min_v, max_v) where it gives a range.
+
+    OpenPartsCore lets a domain carry exactly one of the two forms (its
+    ADR-0012); one with both or with neither is not a valid record and gives
+    None, the reading that judges nothing.
+    """
+    forms = {key for key in ("nominal_v", "min_v", "max_v") if key in domain}
+    if forms == {"nominal_v"}:
+        return domain["nominal_v"]
+    if forms == {"min_v", "max_v"}:
+        return (domain["min_v"], domain["max_v"])
+    return None
+
+
+# The two things a record says of a pin's voltage (pin_voltages_of), in
+# OpenPartsCore's words for them (its ADR-0012).
+WORKS_AT = "works at"
+CARRIES = "carries"
+
+
+def pin_voltages_of(entry: dict) -> dict | None:
+    """Each pin a part record lists, with the voltage its record states for it,
+    in the record's order; None in place of the dict when it lists no pins.
+
+    A module's pin gives (WORKS_AT, (min_v, max_v)), the range the pin works
+    at (pin_domains_of). A board's pad gives (CARRIES, stated), what its
+    `pinout` domain says the pad carries: one number where the source names
+    one figure, (min_v, max_v) where it gives a range (stated_voltage). The
+    two are different kinds of figure (OpenPartsCore ADR-0012), which is why
+    each is marked: a reader must not hold what a pad carries as a range a
+    pin works at, and a figure is not a range with equal ends, since it has
+    no tolerance. The net voltage check has a rule of its own for a pad
+    (ADR-0043). A pin whose record states no voltage gives None: a ground or
+    no_connect pin, or a pad whose source states none, which is most of them.
+    Nothing is taken from a pad's name.
+    """
+    domains = pin_domains_of(entry)
+    if domains is not None:
+        return {name: span and (WORKS_AT, span) for name, span in domains.items()}
+    pinout = entry.get("pinout") or {}
+    if not pinout.get("pins"):
+        return None
+    stated = {domain["name"]: stated_voltage(domain)
+              for domain in pinout.get("domains") or []}
+    carried = {name: voltage for name, voltage in stated.items() if voltage is not None}
+    return {pin["name"]: (CARRIES, carried[pin["domain"]]) if pin.get("domain") in carried
+            else None for pin in pinout["pins"]}
+
+
 # What swap_voltage says about a mapped pin's voltage range on the alternate.
 VOLTAGE_VERDICTS = ("same or wider", "narrower", "not stated")
 
@@ -223,9 +275,9 @@ def swap_voltage(row: dict, domains: dict) -> dict:
     hold all of from_v (Benji's choice): what fed the old pin may be outside the
     new pin's range, so the supply is to be checked. It is "same or wider" when
     it holds it, and "not stated" when either range is None. A verdict refuses
-    nothing: the voltage the build feeds a pin is not known here, since a
-    board's pads are not read for voltage (ADR-0042). domains is what
-    load_pin_domains gives.
+    nothing: the voltage the build feeds a pin is not known here, since
+    load_pin_domains reads no board's pads (ADR-0042; the net voltage check
+    reads them, ADR-0043). domains is what load_pin_domains gives.
     """
     old = (domains.get(row["part"]) or {}).get(row["pin"])
     new = (domains.get(row["alternate"]) or {}).get(row["to"])
