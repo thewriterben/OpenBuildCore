@@ -237,7 +237,15 @@ A board's pad is on its net with what the board's record says it carries (ADR-00
 
 The wiring block also carries `diagram`, the wires drawn as Mermaid flowchart text: one box per wired ref, labelled with the part it names, one line per wire with its net and both pins, dotted where an end is not checked against a pin list (ADR-0030). A swapped preview's diagram is drawn from the swapped wiring, so its box names the alternate.
 
-What to buy follows a swap too, through the MCP server (ADR-0041): its `gaps`, `shopping_list` and `sourcing_export` take the same `swap` and answer for the project with that part swapped, one project at a time, and each answer says what was swapped. The alternate comes with no source, since the swap dropped the line's hints. `scripts/advisor.py` takes no swap on its command line: its `gaps`, `shopping-list` and `sourcing` answer for the projects as shipped.
+What to buy follows a swap too, through the MCP server (ADR-0041): its `gaps`, `shopping_list` and `sourcing_export` take the same `swap` and answer for the project with that part swapped, one project at a time, and each answer says what was swapped. The alternate comes with no source, since the swap dropped the line's hints. `scripts/advisor.py` takes it as `--swap` for its `gaps`, `shopping-list` and `sourcing` commands, and gives the same answers:
+
+```
+python scripts/advisor.py gaps env-monitor-modules --swap U2=electronic/sparkfun-15440-bme280-qwiic
+python scripts/advisor.py shopping-list --for env-monitor-modules --swap U2=electronic/sparkfun-15440-bme280-qwiic
+python scripts/advisor.py sourcing --for env-monitor-modules --swap U2=electronic/sparkfun-15440-bme280-qwiic --as-of 2026-12-15 --max-age-days 90
+```
+
+The readable text of `gaps` and `shopping-list` starts with a line that says what was swapped, the order text of `sourcing` has that line among its opening lines, and `--json` carries it as `swap`. With a swap, `shopping-list` and `sourcing` need `--for` to name exactly one project. A swap that cannot be made, one that comes with `--for` left out or naming several projects, and `--swap` on `what-can-i-build`, `what-should-i-build` or `inventory` each stop the command with the reason and exit code 2: no answer for the projects as shipped is printed in its place.
 
 ### The assembly steps, in order
 

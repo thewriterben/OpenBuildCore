@@ -1190,6 +1190,15 @@ Not in this change: a `--swap` on `scripts/advisor.py`'s command line, whose `ga
 - **Answer for the project as shipped, with a warning,** when the swap cannot be made or the call names several projects. A reader who misses the warning orders the wrong part.
 - **Look up a source for the alternate.** Nothing here looks anything up (ADR-0012). What would give an alternate a source is a hint that says which part it is for, a change ADR-0012 names and does not make.
 
+**Amendment, 2026-12-29: `--swap` on `scripts/advisor.py`'s command line.** The line above that leaves it out was true of the change that wrote it. `advisor.py` now takes `--swap REF=ALTERNATE` for `gaps`, `shopping-list` and `sourcing`, and each answers for the manifest `plan_build.swapped_project` gives, as the MCP tool of the same name does. The decisions above stand. What the command line adds to them:
+
+- **The project is the one the command names.** `gaps` names one project already. `shopping-list` and `sourcing` take a swap only when `--for` names exactly one project; left out, or naming several, it refuses the swap and the refusal says how many projects that means (Benji's choice). `--for` left out names no project, however many the catalogue has.
+- **The other commands refuse a swap.** `what-can-i-build`, `what-should-i-build` and `inventory` stop and name the three commands that take one (Benji's choice). Passed over, the option would leave an answer for the projects as shipped with nothing in it that says so.
+- **A refusal exits with code 2** (Benji's choice): a misspelt swap, another number of named projects than one, a swap the project does not allow, a command that takes none. No answer is printed. It is the code `plan_build.py` and `build_steps.py` give a request they cannot read. Those two answer a swap the project does not allow with a declined result and exit code 1; `advisor.py` has no declined result to print, and its exit code 1 stays what `gaps` gives when parts are missing, with a swap as without one.
+- **An empty `--swap` is a misspelt one.** The MCP tools read an empty `swap` as no swap, because a call may fill every argument. On the command line the option is there only when it was typed, so `--swap ""` is refused like any other swap that is not REF=ALTERNATE.
+- **The answer says what it was made for.** With `--json` each of the three carries the `swap` block the MCP answer carries. The readable text of `gaps` and `shopping-list` starts with the line the order text has among its opening lines (Benji's choice); `sourcing` prints the order text, which has it already. Without `--swap` each command prints what it printed before.
+- **The checks keep their order:** an unknown project, then the swap's spelling, then the number of projects, then the swap itself.
+
 ## ADR-0042 — A wire end on a board is held to the board's pin list; where the list says it leaves pins out, an end it does not name is counted as unlisted
 
 **Date:** 2026-12-28
