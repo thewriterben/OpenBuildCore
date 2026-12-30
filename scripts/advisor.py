@@ -8,6 +8,10 @@
     python scripts/advisor.py shopping-list [--for a,b] [--simultaneous]
     python scripts/advisor.py sourcing --as-of YYYY-MM-DD --max-age-days N
 
+`gaps`, `shopping-list` and `sourcing` take `--swap REF=ALTERNATE` and answer
+for one project with that bom line's part swapped for one of its alternates
+(ADR-0041): the project `gaps` names, or the one `--for` names.
+
 A requirement is exactly one of three kinds:
 
 * `part_id`     -- a specific part, which must resolve in OpenPartsCore
@@ -859,6 +863,39 @@ def render(result: dict) -> None:
                   f"{extra['qty_required']}: optional, the build does not wait for it")
 
 
+# The commands that say what a build still needs: the ones a swap changes.
+SWAP_COMMANDS = ("gaps", "shopping-list", "sourcing")
+
+
+def swapped_for(chosen: list, swap: str, named: str | None,
+                parts_dir: Path) -> tuple[list, dict]:
+    """`chosen` with `--swap` applied, and the `swap` block the answer carries.
+
+    The command line's side of ADR-0041, as `_swapped` is obc_mcp's. A swap
+    replaces the part on one line of one project, so it is taken only when one
+    project is named: `named` is what the caller wrote to choose the projects,
+    and left out it names none, however many projects that chooses. The
+    manifest is swapped as `plan_build` swaps it, and never written.
+
+    Raises ValueError for a swap that is misspelt, for one that comes with
+    another number of named projects than one, and for one the project does
+    not allow, checked in that order.
+    """
+    import plan_build  # here, not above: plan_build imports this module
+
+    try:
+        ref, alternate = plan_build.parse_swap(swap)
+    except ValueError as exc:
+        raise ValueError(f"--swap: {exc}") from None
+    if not named or len(chosen) != 1:
+        count = (f"it names {len(chosen)}" if named
+                 else f"left out, it means all {len(chosen)}")
+        raise ValueError("a swap replaces a part in one project, so with --swap "
+                         f"--for has to name exactly one project: {count}")
+    project, block = plan_build.swapped_project(chosen[0]["id"], ref, alternate, parts_dir)
+    return [project], block
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -908,7 +945,20 @@ def main() -> int:
         help="sourcing: print one file's content and nothing else, to redirect "
              "into a file of that name",
     )
+    parser.add_argument(
+        "--swap", default=None, metavar="REF=ALTERNATE",
+        help="gaps, shopping-list, sourcing: answer for one project with bom line "
+             "REF's part swapped for ALTERNATE, one of its alternates. The project "
+             "is the one gaps names, or the one --for names",
+    )
     args = parser.parse_args()
+
+    if args.swap is not None and args.command not in SWAP_COMMANDS:
+        # Refused, not left out: the answer would be for the projects as
+        # shipped, and nothing in it would say so.
+        print(f"--swap is taken by {', '.join(SWAP_COMMANDS[:-1])} and "
+              f"{SWAP_COMMANDS[-1]}, not by {args.command}", file=sys.stderr)
+        return 2
 
     try:
         inventory_source = store.resolve("inventory", args.inventory)
@@ -978,9 +1028,20 @@ def main() -> int:
             print(f"unknown project '{args.project}'. Known: "
                   + ", ".join(p["id"] for p in projects), file=sys.stderr)
             return 2
+        swap = None
+        if args.swap is not None:
+            try:
+                [match], swap = swapped_for([match], args.swap, args.project, args.parts)
+            except ValueError as exc:
+                print(str(exc), file=sys.stderr)
+                return 2
         result = evaluate(match, owned, registry, machines, **inferred)
+        if swap is not None:
+            result["swap"] = swap
         print(json.dumps(result, indent=2) if args.json else "", end="")
         if not args.json:
+            if swap is not None:
+                print(sourcing_lib.swap_line(swap))
             render(result)
         # Unknown does not fail: absence of declared machines is not a finding.
         return 0 if result["buildable"] and result["makeable"] is not False else 1
@@ -994,6 +1055,13 @@ def main() -> int:
             if unknown:
                 print(f"unknown project(s): {', '.join(sorted(unknown))}", file=sys.stderr)
                 return 2
+        swap = None
+        if args.swap is not None:
+            try:
+                chosen, swap = swapped_for(chosen, args.swap, args.for_projects, args.parts)
+            except ValueError as exc:
+                print(str(exc), file=sys.stderr)
+                return 2
         results = [evaluate(p, owned, registry, machines, **inferred) for p in chosen]
         if args.command == "sourcing":
             if args.as_of is None or args.max_age_days is None:
@@ -1003,7 +1071,7 @@ def main() -> int:
             try:
                 export = sourcing_export(
                     results, chosen, registry, args.simultaneous, args.as_of,
-                    args.max_age_days, args.include_optional)
+                    args.max_age_days, args.include_optional, swap)
             except ValueError as exc:
                 print(str(exc), file=sys.stderr)
                 return 2
@@ -1026,8 +1094,11 @@ def main() -> int:
         if args.json:
             print(json.dumps(
                 {"basis": "simultaneous" if args.simultaneous else "sequential",
-                 "items": items, "filament": filament}, indent=2))
+                 "items": items, "filament": filament,
+                 **({} if swap is None else {"swap": swap})}, indent=2))
         else:
+            if swap is not None:
+                print(sourcing_lib.swap_line(swap))
             render_shopping(items, args.simultaneous, filament)
         return 0
 
